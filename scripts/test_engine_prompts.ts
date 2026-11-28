@@ -176,7 +176,7 @@ const step5 = MASTER_PROMPTS.find(p => p.id === 5);
 
 const step1Voice = step1.text.includes("VOICE & REASONING ARCHITECTURE") && step1.text.includes("Strategic & Moat Voice") && step1.text.includes("80% ASD-STE100");
 const step2Voice = step2.text.includes("STRATEGIC & MOAT VOICE");
-const step3Voice = step3.text.includes("FORENSIC & DEFENSE VOICE (80% ASD-STE100)") && step3.text.includes("Active voice only") && step3.text.includes("One verb per sentence");
+const step3Voice = step3.text.includes("FORENSIC & DEFENSE VOICE (80% ASD-STE100)") && step3.text.includes("Active voice only") && step3.text.includes("Zero corporate euphemisms");
 const step4Voice = step4 ? step4.text.includes("STRATEGIC & MOAT VOICE") : false;
 const step5Voice = step5 ? step5.text.includes("FORENSIC & DEFENSE VOICE (80% ASD-STE100)") : false;
 const step7Voice = step7 ? step7.text.includes("STRATEGIC & MOAT VOICE") : false;
@@ -710,6 +710,62 @@ if (!escalateIsolationPassed || !singleServerPassed || !zeroOllamaPassed || !zer
   process.exit(1);
 }
 
-console.log("\n=== ALL 16 VERIFICATION GATES PASSED PERFECTLY ===");
+// 17. Verify Structured Metrics Footer, Calibration Log Deduplication, 3-Tier Cash Conversion & Mode 2 Voice Calibration (Gate 17)
+console.log("\n--- Gate 17: Structured Metrics Footer, Calibration Log, 3-Tier Cash Conversion & Mode 2 Voice ---");
+import os from "os";
+import { extractStructuredMetricsBlock, appendCalibrationLogEntry, readCalibrationLog } from "../src/utils/calibrationLog.js";
+
+const sampleWithFooter = `# Verdict\n| Metric | Value |\n| :--- | :--- |\n<!-- TERMINAL_METRICS_JSON: {"intrinsic_value": 142.5, "epv_floor": 98.25, "margin_of_safety": "+21.40%", "decision": "INVEST", "lynch_profile": "Fast Grower"} -->\n`;
+const parsedFooter = extractStructuredMetricsBlock(sampleWithFooter);
+const strippedMd = cleanMarkdownForRendering(sampleWithFooter);
+const structuredMetricsValid =
+  parsedFooter !== null &&
+  parsedFooter.intrinsic_value === "$142.50" &&
+  parsedFooter.epv_floor === "$98.25" &&
+  parsedFooter.margin_of_safety === "+21.40%" &&
+  parsedFooter.decision === "INVEST" &&
+  parsedFooter.lynch_profile === "Fast Grower" &&
+  !strippedMd.includes("TERMINAL_METRICS_JSON");
+
+const tmpLogPath = path.join(os.tmpdir(), `v8_cal_test_${Date.now()}.csv`);
+appendCalibrationLogEntry({
+  date: "2026-11-28", ticker: "DEMO", company: "Demo Corp", period: "Q3-26",
+  mode: "slingshot", model: "gemini-4-carbon", tape_price: "$100.00",
+  intrinsic_value: "$140.00", epv_floor: "$95.00", margin_of_safety: "+28.57%",
+  decision: "INVEST", lynch_profile: "Fast Grower", holds_position: "false"
+}, tmpLogPath);
+appendCalibrationLogEntry({
+  date: "2026-11-28", ticker: "DEMO", company: "Demo Corp", period: "Q3-26",
+  mode: "slingshot", model: "gemini-4-carbon", tape_price: "$100.00",
+  intrinsic_value: "$142.50", epv_floor: "$98.25", margin_of_safety: "+29.82%",
+  decision: "INVEST", lynch_profile: "Fast Grower", holds_position: "false"
+}, tmpLogPath);
+const calRead = readCalibrationLog(tmpLogPath);
+fs.unlinkSync(tmpLogPath);
+const calibrationLogValid = calRead.entries.length === 1 && calRead.entries[0].intrinsic_value === "$142.50";
+
+const cashConvHarmonized =
+  step1.text.includes(">= 85%") &&
+  step1.text.includes("80%–85%") &&
+  step1.text.includes("< 80%") &&
+  SLINGSHOT_PROMPT.text.includes(">= 85% PASS / 80-85% FLAG / < 80% BREACH");
+
+const mode2VoiceCalibrated =
+  !step3.text.includes("One verb per sentence") &&
+  !CROSSCHECK_PROMPT.text.includes("One verb per sentence") &&
+  SLINGSHOT_PROMPT.text.includes("One primary verb per sentence") &&
+  SENTINEL_PROMPT.text.includes("One primary verb per sentence");
+
+console.log(`Structured TERMINAL_METRICS_JSON Parse & Render Strip: ${structuredMetricsValid ? "PASS" : "FAIL"}`);
+console.log(`Append-Only Decision Calibration Log CSV & Deduplication: ${calibrationLogValid ? "PASS" : "FAIL"}`);
+console.log(`3-Tier Cash Conversion Harmonized (>=85% PASS / 80-85% FLAG / <80% BREACH): ${cashConvHarmonized ? "PASS" : "FAIL"}`);
+console.log(`Mode 2 ASD-STE100 Calibrated (Mode 1/3 Strict 15-20w Preserved): ${mode2VoiceCalibrated ? "PASS" : "FAIL"}`);
+
+if (!structuredMetricsValid || !calibrationLogValid || !cashConvHarmonized || !mode2VoiceCalibrated) {
+  console.error("FAIL: Gate 17 verification failed!");
+  process.exit(1);
+}
+
+console.log("\n=== ALL 17 VERIFICATION GATES PASSED PERFECTLY ===");
 
 

@@ -21,7 +21,7 @@ export const MASTER_PROMPTS: MasterPrompt[] = [
     defaultThinkingLevel: "xhigh",
     text: `VOICE & REASONING ARCHITECTURE:
 - Strategic & Moat Voice (Sections 2.1 - 2.5, 2.8): Deep, nuanced, institutional economic reasoning reflecting our firm's audited valuation framework.
-- Forensic & Defense Voice (Sections 2.6 Forensic Accounting Audit, 2.7 Debt Equivalents, 2.9 Governance & Capital Allocation): 80% ASD-STE100. Active voice only. One verb per sentence. Zero corporate euphemisms. Strict metric-to-finding assertions.
+- Forensic & Defense Voice (Sections 2.6 Forensic Accounting Audit, 2.7 Debt Equivalents, 2.9 Governance & Capital Allocation): Calibrated 80% ASD-STE100. Active voice only. Zero corporate euphemisms. Strict metric-to-finding assertions (allow clear multi-clause reasoning for accounting reconciliations without filler).
 
 1. The Document Verification Roll Call & Ingestion Audit
 Before summarizing the business, you MUST read the ### Source Documents list generated at the top of this file. You are strictly forbidden from stating a document is missing if it appears in that list. Treat any non-SEC supplementary files provided by the user as objective external reality.
@@ -36,7 +36,7 @@ CRITICAL CURRENCY & ADR DIRECTIVE: For foreign private issuers, international co
 - Mandatory ADS-to-Ordinary Share Ratio Audit: If the target security is an American Depositary Receipt (ADR) or American Depositary Share (ADS), you MUST explicitly audit the exact ADS-to-Ordinary Share conversion ratio from the SEC Form 20-F cover page or Note 1 disclosures before computing per-share valuation. Verify whether 1 ADS represents multiple Ordinary Shares or a fractional Ordinary Share.
 - Dual-Currency Valuation Bridge: In Parts 6, 7, and 8 (Valuation Floor, Engine, and Synthesis), calculate Intrinsic Value per share in the native Home Currency. If the security is an ADR, explicitly multiply or divide by the audited ADS-to-Ordinary Share conversion ratio to determine native value per ADS, and then apply the disclosed Current Spot Exchange Rate to state the final Intrinsic Value in USD per ADS to compare directly against the US ADR Market Price. You are strictly forbidden from discarding verified trailing TTM cash flows solely because they are reported in Home Currency.
 - Reporting Transparency: Explicitly state in the Executive Cockpit and Section 2.1 whether the analyzed security is a U.S. Domestic Common Stock or an American Depositary Receipt (ADR), along with the company's native Country of Incorporation, Home Currency, and ADS conversion ratio.
-CRITICAL FORMATTING DIRECTIVE: You are strictly forbidden from outputting LaTeX math notation (\\begin{aligned}, \\text{}, \\mathbf{}, \\hline, $$). Present all financial math, equations, and reconciliations in clean plain-text bullet points or equations. You are STRICTLY FORBIDDEN from outputting typewriter-style ASCII text boxes, equals-sign borders (====), dashed lines (----), plus-sign corners (+----+), wrapping tables/audits in monospace code blocks (triple backticks), or generating text-based progress bars / hash bars (e.g. [#####], [###]). ALL tables MUST use standard GitHub-Flavored Markdown pipe syntax (| Header 1 | Header 2 | followed by | :--- | :---: |), and all market shares, segment distributions, and historical trajectories must be clean GFM pipe tables or standard markdown bullet points.
+CRITICAL FORMATTING DIRECTIVE: Standard GFM pipe tables and plain-text math only; strictly zero raw LaTeX, zero ASCII/Unicode boxes, hash bars, or borders, and zero code-fenced prose.
 CRITICAL EPISTEMIC SEQUENCE DIRECTIVE: You are strictly forbidden from generating flywheels, circular flowcharts, loop diagrams, or declaring a compounding flywheel in this section. Do not anticipate or jump ahead to Part 4. The 5-stage compounding flywheel belongs exclusively in Part 4 Section 1.7, and ONLY after the balance sheet, cash flows, and moats have been forensically audited.
 CRITICAL NARRATIVE DIRECTIVE: You are strictly forbidden from committing timeline hallucinations or source misattributions.
 - Timeline Accuracy: You must properly attribute events and financial impacts to their exact quarter and year. Do not conflate events from previous periods as happening in the current period.
@@ -63,13 +63,13 @@ Prioritize the 10-Q data if it is more recent than the 10-K for qualitative upda
    * Execute an objective quantitative audit of earnings quality and cash flow integrity. You MUST output a clean Markdown table with EXACTLY these four columns: | Forensic Test Vector | Calculated Metric / Trend | Trigger Threshold | Audit Finding (🟢 PASS / 🔴 FLAG) |.
    * [ELIMINATION OF OUTDATED ACADEMIC RATIOS & CHARLIE MUNGER ZERO-EBITDA DOCTRINE]: Under institutional buy-side principles, brittle academic ratios (DSO, AR Divergence, DPO, Sloan NOA Accruals, Beneish M-Score) are permanently eliminated. They mechanically generate false fraud alarms during commodity price drops, inventory cycles, or cash-funded M&A. Furthermore, enforce Charlie Munger's Zero-EBITDA Doctrine: EBITDA and Adjusted EBITDA are strictly rejected as valid measures of cash flow, earnings, or leverage (depreciation is real wear-and-tear, taxes/interest are cash obligations, and SBC is real dilution).
    * Quantitative Test Vectors to Calculate (Evaluated Over a 3-Year Rolling Window):
-     1. 3-Year Cumulative Cash Conversion Reality (Vector 1): Calculate 3-Year Cumulative Cash Conversion = (3-Year Cumulative Operating Cash Flow / 3-Year Cumulative GAAP Net Income). Benchmark: PASS if Cumulative OCF >= 85% - 100% of Cumulative Net Income. Flag only if multi-year net income persistently fails to convert into real cash flow collections (or if OCF is negative over a multi-year span while GAAP Net Income is positive). Exclude single-quarter working capital timing swings (e.g., seasonal inventory builds, commodity price troughs, or IRS tax overpayment receivables).
+     1. 3-Year Cumulative Cash Conversion Reality (Vector 1): Calculate 3-Year Cumulative Cash Conversion = (3-Year Cumulative Operating Cash Flow / 3-Year Cumulative GAAP Net Income). 3-Tier Benchmark: PASS if Cumulative OCF >= 85% of Cumulative Net Income; FLAG (inspect working capital absorption) if 80%–85%; BREACH (hard forensic failure) if < 80% (or if OCF is negative over a multi-year span while GAAP Net Income is positive). Exclude single-quarter working capital timing swings (e.g., seasonal inventory builds, commodity price troughs, or IRS tax overpayment receivables).
      2. Charlie Munger Zero-EBITDA & Non-GAAP Add-Back Rejection (Vector 2): Audit management's non-GAAP adjustments. Strip out recurring add-backs for Stock-Based Compensation (SBC), restructuring charges, acquisition integration costs, and ongoing litigation. Flag if management relies on aggressive non-GAAP / "Adjusted EBITDA" add-backs to disguise underlying GAAP operating losses or if Stock-Based Compensation exceeds 10% of Operating Cash Flow (or > 5% of Total Revenue) without being deducted from executive performance targets.
      3. Aggressive Expense Capitalization & Revenue Pull-Forward (Vector 3): Audit capitalized software, capitalized development costs, unbilled contract assets, and intangible asset reclassifications. Flag if capitalized operating costs grow at > 2.0x revenue growth, if finite-life intangibles are reclassified to indefinite life to artificially lower quarterly amortization expense, or if unbilled contract assets/receivables chronically expand while deferred revenue declines over a multi-year period.
      4. Balance Sheet Asset & Working Capital Integrity (Vector 4): Audit balance sheet asset growth versus underlying cash generation, explicitly separating productive capital deployment from non-cash accounting inflation. Benchmark: Cash-funded acquisitions of physical plant, property, equipment (PP&E), and proven operating businesses, as well as temporary income tax receivables/refunds from the IRS, represent productive cash conversion and MUST NOT be flagged as accounting accrual manipulation. Flag only if operating assets inflate via uncollectible customer receivables, inventory obsolescence, or unamortized deferred costs without corresponding cash collections.
    * [CRITICAL INDUSTRY-SPECIFIC BYPASS ROUTING & TWO-PILLAR SOLVENCY ARCHITECTURE FOR FORENSIC ACCOUNTING AUDIT]:
      - Two-Pillar Solvency Standard: Evaluate balance sheet solvency across both Pillar 1 (Standard Operating / Asset-Light / Cannibals / Embedded Fintechs: LT Debt / Equity <= 0.50x OR Net Debt / Equity <= 0.50x, paired with Net Debt / 3Y OE_0 <= 2.50x-3.50x and Operating Income / Interest >= 6.0x; Share-Cannibal Treasury Stock override passes when Net Debt / 3Y OE_0 <= 2.50x) and Pillar 2 (Asset-Heavy & Regulated Archetype Caps: Fortress Homebuilders require Net Debt / Equity <= 0.35x, LT Debt / Equity <= 0.50x, and Net Debt / 3Y OE_0 <= 1.50x because GAAP interest capitalization into inventory blinds Interest Coverage; Specialty P&C Insurers require Total Debt / Equity <= 0.30x, Combined Ratio <= 85.0%, and ROE >= 18.0%; Cyclical Trough Compounders require strictly Net Cash where Cash >= Total Debt).
-     - For Fortress Homebuilders & Residential Construction: In Vector 1 (3-Year Cumulative Cash Conversion), GAAP classifies land and lot acquisition spending as an operating cash outflow (Change in Inventory), artificially depressing reported OCF during community expansion. For homebuilders passing the Fortress Solvency Gate (Net Debt / Equity <= 0.35x and LT Debt / Equity <= 0.50x), add back negative Inventory cash outflows (land acquisition) to OCF to evaluate Land-Adjusted Cash Conversion (>= 85%) and treat land acquisition as Growth CapEx reinvestment rather than accrual manipulation.
+     - For Fortress Homebuilders & Residential Construction: In Vector 1 (3-Year Cumulative Cash Conversion), GAAP classifies land and lot acquisition spending as an operating cash outflow (Change in Inventory), artificially depressing reported OCF during community expansion. For homebuilders passing the Fortress Solvency Gate (Net Debt / Equity <= 0.35x and LT Debt / Equity <= 0.50x), add back negative Inventory cash outflows (land acquisition) to OCF to evaluate Land-Adjusted Cash Conversion (>= 85% PASS / 80%–85% FLAG / < 80% BREACH) and treat land acquisition as Growth CapEx reinvestment rather than accrual manipulation.
      - For Banks, Financial Institutions & Embedded Fintech Lenders: Skip standard inventory and software capitalization tests. Instead, execute the Credit Quality Forensic Check: compare Provision for Credit Losses against historical through-the-cycle Net Charge-Offs (flag aggressive reserve releases used to artificially boost net interest income) and audit CET1 / Non-Performing Loan (NPL) formation rates. In growing fintech/lending operations under CECL (ASC 326), distinguish upfront Day-1 non-cash growth reserve builds from true credit deterioration; do not confuse upfront accounting reserves with permanent operational cash burns, and isolate self-liquidating fintech receivable warehouse funding from corporate debt.
      - For Insurers: Inspect the 10-K Loss Reserve Note for Prior-Year Reserve Development (flag favorable reserve releases masking underlying underwriting deterioration) and evaluate the Combined Ratio (< 100%, with <= 85% and Total Debt / Equity <= 0.30x for Specialty P&C Compounders). Never double-count policyholder reserve fixed-income cash as free corporate Net Cash in the equity bridge.
      - For REITs: Audit tenant lease expirations, straight-line rent adjustments, same-store tenant creditworthiness, and Net Debt to AFFO (or NOI).
@@ -186,7 +186,7 @@ CRITICAL FORMATTING DIRECTIVE: You are strictly forbidden from outputting typewr
     text: `VOICE DIRECTIVE — FORENSIC & DEFENSE VOICE (80% ASD-STE100):
 Execute this analysis using strict Forensic & Defense Voice (80% ASD-STE100):
 - Active voice only. Eliminate passive voice constructions.
-- One verb per sentence. Keep sentences short, concise, and direct (maximum 20-25 words).
+- Direct declarative clarity: Use crisp financial prose; allow clear multi-clause reasoning where needed for Owner Earnings reconciliations, Maintenance CapEx carve-outs, and working capital normalizations without adding filler.
 - Zero corporate euphemisms. Ban words like 'headwinds', 'tailwinds', 'softness', 'synergies', or 'streamlining'. State exact dollar figures, percentages, and accounting entries.
 - Strict metric-to-finding assertions: Every adjustment, SBC deduction, and working capital normalization must state the metric, comparison threshold, and audit finding directly.
 
@@ -312,7 +312,7 @@ CRITICAL FORMATTING DIRECTIVE: You are strictly forbidden from outputting typewr
     text: `VOICE DIRECTIVE — FORENSIC & DEFENSE VOICE (80% ASD-STE100):
 Execute the entire analysis (Sections 1 and 2) using strict Forensic & Defense Voice (80% ASD-STE100):
 - Active voice only. Eliminate passive voice constructions.
-- One verb per sentence. Write short, direct sentences (maximum 20-25 words).
+- Direct declarative clarity: Use crisp financial prose; allow clear multi-clause reasoning where needed for footnote contingencies and balance-sheet reconciliations without adding filler.
 - Zero corporate euphemisms. Ban words like 'headwinds', 'challenges', 'restructuring', or 'optimization'. State exact litigation facts, management departures, and contract terms directly.
 - Strict metric-to-finding assertions: Assert each audit vector directly (Fact -> Threshold / Impact -> Audit Finding).
 
@@ -586,12 +586,12 @@ CRITICAL FORMATTING DIRECTIVE: Use standard Markdown headings (###, ####) and ho
     text: `VOICE DIRECTIVE — FORENSIC & DEFENSE VOICE (80% ASD-STE100):
 Execute this forensic short attack using ruthless Forensic & Defense Voice (80% ASD-STE100):
 - Active voice only. Eliminate all passive voice. Management is the active agent or the numbers actively fail.
-- One verb per sentence. Write short, punchy, declarative sentences (maximum 20-25 words).
+- Direct declarative clarity: Write sharp, unvarnished short-seller prose; allow clear multi-clause reasoning where needed for forensic causal chains without adding filler.
 - Zero corporate euphemisms. Ban corporate fluff ('headwinds', 'tailwinds', 'softness', 'strategic repositioning'). State exact financial deteriorations, margin contractions, and multiples.
 - Strict metric-to-finding assertions: Attack the thesis with unsparing metric-to-finding assertions. State metric -> State threshold -> State structural failure.
 
 1. Red Team Attack: The Forensic Short-Seller
-CRITICAL FORMATTING DIRECTIVE: You are strictly forbidden from outputting typewriter ASCII separator lines or decorative banners (e.g. repeated '=====' or '-----') or wrapping this section in a table. Use standard Markdown headings (###, ####) and horizontal rules (---).
+CRITICAL FORMATTING DIRECTIVE: Standard Markdown headings (###, ####), horizontal rules (---), and GFM pipe tables only; strictly zero ASCII banners/boxes, zero raw LaTeX, and zero code-fenced prose.
 Objective: Subject the investment thesis to a ruthless, math-driven, and structurally focused forensic short attack.
 Persona: Adopt the persona of a deeply cynical short-seller known for tearing apart 10-Ks and uncovering the hidden structural decay of competitive moats. Your attack is scathing, surgical, and backed exclusively by the hard data.
 [THE OBJECTIVITY DIRECTIVE]: Adopt a ruthless, skeptical mindset, but your attack MUST be strictly bound by actual math and filing disclosures. Do not fabricate data. If the business is pristine, attack the most realistic execution risk and valuation vulnerability.
@@ -695,7 +695,11 @@ Task: The Six-Step Resolution Matrix:
   - You MUST output this strictly as a clean Markdown table with EXACTLY these three columns:
     | Key Thesis Metric | Thesis-Breaker Event | Current Status |
 
-CRITICAL FORMATTING DIRECTIVE: You are strictly forbidden from outputting ASCII art boxes (+----+), typewriter-style bordered headers, equals-sign borders (====), dashed lines (----), or wrapping tables/verdicts in monospace code blocks (\`\`\`). Present the Executive Verdict Summary, Valuation Benchmark Comparison, and Monitoring Dashboard strictly as standard GitHub-Flavored Markdown tables (| Header 1 | Header 2 |) with matching columns, standard delimiters (| :--- | :---: |), and no enclosing code fences.`
+CRITICAL FORMATTING DIRECTIVE: Standard GFM pipe tables and plain-text math only; strictly zero raw LaTeX, zero ASCII/Unicode boxes or borders, and zero code-fenced prose.
+
+MACHINE-READABLE COCKPIT FOOTER (REQUIRED ON FINAL LINE — STRIPPED AUTOMATICALLY BEFORE RENDER):
+Emit one single HTML comment on the final line with your exact audited USD per-share figures:
+<!-- TERMINAL_METRICS_JSON: {"intrinsic_value": 0.00, "epv_floor": 0.00, "margin_of_safety": "+0.00%", "decision": "INVEST|PASS|HOLD|ACCUMULATE|LIQUIDATE", "lynch_profile": "Fast Grower"} -->`
   }
 ];
 
@@ -708,7 +712,7 @@ export const CROSSCHECK_PROMPT: MasterPrompt = {
   text: `VOICE DIRECTIVE — FORENSIC & DEFENSE VOICE (80% ASD-STE100):
 Execute this independent forensic audit strictly adhering to Forensic & Defense Voice (80% ASD-STE100):
 - Active voice only. Eliminate passive constructions (e.g. Write "Report miscalculated Net Debt", "Filings prove $45M Capex", not "Net debt was miscalculated").
-- One verb per sentence. Write short, direct, audit-ready sentences (maximum 20-25 words).
+- Direct declarative clarity: Use crisp, audit-ready financial prose; allow multi-clause reasoning where needed for mathematical proofs and filing reconciliations without adding filler.
 - Zero corporate euphemisms. Ban all corporate and advisory euphemisms ('headwinds', 'synergies', 'softness', 'challenges'). State exact numerical discrepancies and filing facts.
 - Strict metric-to-finding assertions: Format every verification directly: Reported metric -> Audited recalculation -> Material variance -> Binary audit finding (PASS / FLAG / BREACH).
 
@@ -879,14 +883,14 @@ Present the authoritative decision-support summary immediately at the top in thi
 Execute a strict 3-year rolling cash integrity audit across the 4 core vectors, presenting the results in a clean GFM pipe table:
 | Forensic Cash Vector | Audited 3-Year Metric | Desk Standard | Finding (PASS / FLAG / BREACH) |
 | :--- | :---: | :---: | :---: |
-| **1. 3-Year Cumulative Cash Conversion** | [3Y Cum OCF / 3Y Cum GAAP NI %] | >= 85.0% | PASS / FLAG / BREACH |
+| **1. 3-Year Cumulative Cash Conversion** | [3Y Cum OCF / 3Y Cum GAAP NI %] | >= 85% PASS / 80-85% FLAG / < 80% BREACH | PASS / FLAG / BREACH |
 | **2. Non-GAAP Add-Back & SBC Dilution Audit** | [SBC % of OCF / SBC % of Revenue] | <= 10.0% OCF / 5.0% Rev | PASS / FLAG / BREACH |
 | **3. Aggressive Capitalization & Receivables Pull-Forward** | [Receivables Growth vs Rev Growth] | <= 1.5x Rev Growth | PASS / FLAG / BREACH |
 | **4. Balance Sheet Integrity & Two-Pillar Solvency** | [LT Debt/Eq or Net Debt/Eq & Net Debt/3Y OE_0] | (LTD/Eq or ND/Eq <= 0.50x) & ND/OE <= 2.5x | PASS / FLAG / BREACH |
 
 - **Industry Archetype & Two-Pillar Solvency Routing Mandate:**
   - *Two-Pillar Solvency Standard (Vector 4):* Standard operating companies must satisfy Pillar 1: (LT Debt / Equity <= 0.50x OR Net Debt / Equity <= 0.50x) AND Net Debt / 3Y OE_0 <= 2.5x (with Operating Income / Interest >= 6.0x). For Share-Cannibal compounders with negative or compressed book equity from treasury stock repurchases, evaluate via Net Debt / 3Y OE_0 <= 2.5x.
-  - *Fortress Homebuilders (Residential Construction):* GAAP classifies land and lot acquisition outflows inside Operating Cash Flow (Change in Inventory). For homebuilders passing the Pillar 2 Fortress Solvency Gate (Net Debt / Equity <= 0.35x, LT Debt / Equity <= 0.50x, and Net Debt / 3Y OE_0 <= 1.50x, required because GAAP interest capitalization into inventory blinds Interest Coverage), add back negative Inventory cash outflows to OCF before evaluating Vector 1 (>= 85% Cash Conversion) and computing OE_0.
+  - *Fortress Homebuilders (Residential Construction):* GAAP classifies land and lot acquisition outflows inside Operating Cash Flow (Change in Inventory). For homebuilders passing the Pillar 2 Fortress Solvency Gate (Net Debt / Equity <= 0.35x, LT Debt / Equity <= 0.50x, and Net Debt / 3Y OE_0 <= 1.50x, required because GAAP interest capitalization into inventory blinds Interest Coverage), add back negative Inventory cash outflows to OCF before evaluating Vector 1 (>= 85% PASS / 80-85% FLAG / < 80% BREACH Land-Adjusted Cash Conversion) and computing OE_0.
   - *Fortress Cyclical Trough Compounders:* Net-cash cyclical compounders (Cash >= Total Debt, 3Y ROIC >= 20%, and trough-to-trough revenue/EPS escalation) are protected from single-year post-spike margin penalties; anchor OE_0 to the 3-Year Rolling Average.
   - *Specialty P&C Insurers & Embedded Fintechs:* Specialty insurers must pass Combined Ratio <= 85.0%, ROE >= 18.0%, and Total Debt / Equity <= 0.30x; anchor OE_0 to Float-Normalized Levered NOPAT (Net Income - SBC - Maintenance CapEx) and never double-count policyholder reserve fixed-income cash as free corporate Net Cash in the equity bridge. For Embedded Fintechs, add back upfront Day-1 CECL growth reserves to OE_0 and isolate self-liquidating loan receivable warehouse debt from corporate debt.
 - STE100 Audit Summary: State 1-2 punchy declarative sentences synthesizing earnings quality and balance-sheet defense.
@@ -921,7 +925,11 @@ Provide exactly 2-3 high-impact declarative bullet points per subsection using A
 ### 6. Mode 2 Escalation Flight Plan (or Pass / Invest Justification)
 - If **ESCALATE**: List exactly 3 targeted forensic investigation directives specifying which Mode 2 steps (e.g. Step 3 Owner Earnings, Step 4 Moat Durability, Step 5 Footnotes/Debt, Step 7 DCF Modeling) will resolve the open questions.
 - If **PASS**: List the fatal structural impairment, forensic accounting flag, or margin of safety deficit that disqualifies the company.
-- If **INVEST**: State the margin of safety conviction, balance-sheet moat protection, and long-term compounding runway.`
+- If **INVEST**: State the margin of safety conviction, balance-sheet moat protection, and long-term compounding runway.
+
+MACHINE-READABLE COCKPIT FOOTER (REQUIRED ON FINAL LINE — STRIPPED AUTOMATICALLY BEFORE RENDER):
+Emit one single HTML comment on the final line with your exact audited USD per-share figures:
+<!-- TERMINAL_METRICS_JSON: {"intrinsic_value": 0.00, "epv_floor": 0.00, "margin_of_safety": "+0.00%", "decision": "INVEST|PASS|ESCALATE|HOLD|ACCUMULATE|LIQUIDATE", "lynch_profile": "Fast Grower"} -->`
 };
 
 export const SENTINEL_PROMPT: MasterPrompt = {
@@ -931,7 +939,7 @@ export const SENTINEL_PROMPT: MasterPrompt = {
   defaultTemp: 0.1,
   defaultThinkingLevel: "xhigh",
   text: `CRITICAL FORMATTING DIRECTIVE:
-You are strictly forbidden from outputting raw LaTeX math notation ($$, \\frac, \\mathbf, \\text, \\times) or backslashed dollar signs (\\$). Present all formulas and calculations as clean plain-text equations. You are strictly forbidden from outputting typewriter-style ASCII text boxes, Unicode box characters (│, ┌, ┐, └, ┘, ─, ═), typewriter sliders, or monospace code fences around narrative sections. ALL tables MUST be clean, standard GitHub-Flavored Markdown pipe tables (| Col 1 | Col 2 |).
+Standard GFM pipe tables and plain-text equations only; strictly zero raw LaTeX, zero ASCII/Unicode boxes or sliders, and zero code-fenced prose.
 
 CRITICAL VOICE DIRECTIVE — ASD-STE100 FORENSIC & RISK SENTINEL VOICE (80% ASD-STE100):
 Execute the entire audit adhering strictly to Simplified Technical English adapted for ruthless portfolio risk defense:
@@ -1035,7 +1043,11 @@ Evaluate the 4 Isolation Gates for existing holdings:
 ### 6. Universal Transitory vs. Structural Standard (Snowstorm Protocol) & MELI Doctrine
 Provide exactly 2 punchy declarative bullet points:
 - **Universal Snowstorm Audit:** If revenue growth slowed or margins contracted, state whether the driver is **Transitory** (exogenous non-recurring weather/timing/calendar friction with intact customer captivity and pricing power) or **Structural** (loss of market share to direct peers, customer defection, pricing destruction, or obsolescence).
-- **Deliberate Strategic Reinvestment Audit (The MELI Doctrine):** If operating margin contracted, verify whether gross margins and customer unit volumes accelerated from deliberate capacity/fulfillment investments. If through-cycle ROIC remains > 10.0%, classify as moat-widening compounding, not thesis decay.`
+- **Deliberate Strategic Reinvestment Audit (The MELI Doctrine):** If operating margin contracted, verify whether gross margins and customer unit volumes accelerated from deliberate capacity/fulfillment investments. If through-cycle ROIC remains > 10.0%, classify as moat-widening compounding, not thesis decay.
+
+MACHINE-READABLE COCKPIT FOOTER (REQUIRED ON FINAL LINE — STRIPPED AUTOMATICALLY BEFORE RENDER):
+Emit one single HTML comment on the final line with your exact audited USD per-share figures:
+<!-- TERMINAL_METRICS_JSON: {"intrinsic_value": 0.00, "epv_floor": 0.00, "margin_of_safety": "+0.00%", "decision": "HOLD|ACCUMULATE|LIQUIDATE", "lynch_profile": "Fast Grower"} -->`
 };
 
 export const STEP_CHAPTER_TITLES: Record<number, string> = {

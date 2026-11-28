@@ -21,8 +21,7 @@ function syncExports() {
   }
 
   fs.writeFileSync("Investment Analysis and Valuation Framework Master Prompts.txt", txt, "utf-8");
-  fs.writeFileSync("Investment Analysis and Valuation Framework Master Prompts", txt, "utf-8");
-  console.log("Updated Master Prompts text files.");
+  console.log("Updated Master Prompts.txt.");
 }
 
 syncExports();

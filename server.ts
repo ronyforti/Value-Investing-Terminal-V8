@@ -33,6 +33,7 @@ import { auditFinancialCsv, harmonizeFinancialCsv } from "./src/currencyGuard.js
 import { auditDocumentIntegrity, auditFileIntegrity, auditFilesSubstance, checkFileSubstance, parsePeriodString, isSequentialQuarterAhead, formatNormalizedPeriod, isInterimEarningsRelease, detectAuditCategory, runAudit as runAuditCore } from "./src/documentGuard.js";
 import { batchManager } from "./src/batchManager.js";
 import { sendNtfyNotification, sendEmailNotification, sendTelegramNotification, detectTelegramChatId, dispatchNotification } from "./src/services/notificationService.js";
+import { extractStructuredMetricsBlock, appendCalibrationLogEntry, readCalibrationLog } from "./src/utils/calibrationLog.js";
 import { extractSurgicalProxy, scanTranscriptForTargetMentions, extract10KCompetitionSection } from "./src/services/competitorParser.js";
 import { harvestCompetitorRadar, verifyAndResolvePeerWithFmp, CandidatePeerInput } from "./src/services/competitorHarvester.js";
 import { CompetitorRadarDossier, IndustryArchetype, BatchQueueItem, BatchQueueState, NotificationConfig, NotificationPayload } from "./src/types.js";
@@ -4207,18 +4208,21 @@ function extractFrontmatter(
     verdictText = verdictText.slice(0, dbMatch.index);
   }
 
-  // 2. Intrinsic Value (check verdict block first, then synthesis tables)
+  // 2. Prioritize machine-readable <!-- TERMINAL_METRICS_JSON: {...} --> footer when present (zero-regression fallback to Table-First regexes)
+  const structuredMetrics = extractStructuredMetricsBlock(text);
+
+  // Intrinsic Value (structured footer first, then verdict block, then synthesis tables)
   const curSymbolPattern = "(?:[\\$\\€\\¥\\£]|CA\\$|R\\$|MX\\$|CHF|USD)?\\s*";
   const curSymbolPatternStrict = "(?:[\\$\\€\\¥\\£]|CA\\$|R\\$|MX\\$|CHF|USD)\\s*";
-  let iv: string | null = null;
-  const verdictIvMatch = verdictText ? (
+  let iv: string | null = structuredMetrics?.intrinsic_value ? structuredMetrics.intrinsic_value.replace(/^\$/, '') : null;
+  const verdictIvMatch = (!iv && verdictText) ? (
     verdictText.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
     verdictText.match(new RegExp(`(?:^|[\\r\\n]|\\*)\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[\\\`*]{0,3}\\s*(?:[:=]|\\s+is|\\s+of)\\s*[\\\`*]{0,3}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
     verdictText.match(new RegExp(`(?:[\\\`*]{0,3})(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n$|]{0,25}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'))
   ) : null;
-  if (verdictIvMatch) {
+  if (!iv && verdictIvMatch) {
     iv = verdictIvMatch[1];
-  } else {
+  } else if (!iv) {
     const synthMatch = text.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Final |Synthesized |Sovereign )*(?:Sovereign )?Intrinsic Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
                        text.match(new RegExp(`\\*\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Final |Synthesized |Sovereign )*(?:Sovereign )?Intrinsic Value[^\\n]*?[:=][^\\n$]*?${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
                        text.match(new RegExp(`(?:synthesized sovereign intrinsic value|synthesized intrinsic value|final intrinsic value)[^\\n$]*?${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
@@ -4247,26 +4251,28 @@ function extractFrontmatter(
     }
   }
 
-  // 3. Margin of Safety (check verdict block first, then synthesis tables)
-  let mos: string | null = null;
-  const verdictMosMatch = verdictText ? (
-    verdictText.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[^\n|]*[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
-    verdictText.match(/(?:\|\s*)?[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety(?:\s*\(Standard\))?[^\n|%]{0,45}?(?:[:|=]\s*|\s*\|\s*)([+-]?[0-9,.]+\%)/i) ||
-    verdictText.match(/(?:Refreshed Margin of Safety|Current Margin of Safety|Standard Margin of Safety|Margin of Safety)[^%\n]{1,45}?([+-]?[0-9,.]+\%)/i)
-  ) : null;
-  const mosTableMatch = verdictMosMatch ||
-                        text.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i);
-  if (mosTableMatch) {
-    mos = mosTableMatch[1];
-  } else {
-    const mosMatch = text.match(/(?:Refreshed Standard Margin of Safety|Current Standard Margin of Safety at Market|Margin of Safety at Market|Standard Margin of Safety)[^%\r\n]*?([+-]?[0-9,.]+\%)/i) ||
-                     text.match(/Standard Margin of Safety\s*=?[^%\r\n]*?([+-]?[0-9,.]+\%)/i);
-    if (mosMatch) {
-      mos = mosMatch[1];
-      const matchIdx = mosMatch.index || 0;
-      const surrounding = text.slice(Math.max(0, matchIdx - 25), matchIdx + 65);
-      if ((surrounding.toLowerCase().includes('negative') || surrounding.toLowerCase().includes('deficit')) && !mos.startsWith('-')) {
-        mos = `-${mos.replace(/^[+-]/, '')}`;
+  // 3. Margin of Safety (structured footer first, then verdict block, then synthesis tables)
+  let mos: string | null = structuredMetrics?.margin_of_safety || null;
+  if (!mos) {
+    const verdictMosMatch = verdictText ? (
+      verdictText.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[^\n|]*[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
+      verdictText.match(/(?:\|\s*)?[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety(?:\s*\(Standard\))?[^\n|%]{0,45}?(?:[:|=]\s*|\s*\|\s*)([+-]?[0-9,.]+\%)/i) ||
+      verdictText.match(/(?:Refreshed Margin of Safety|Current Margin of Safety|Standard Margin of Safety|Margin of Safety)[^%\n]{1,45}?([+-]?[0-9,.]+\%)/i)
+    ) : null;
+    const mosTableMatch = verdictMosMatch ||
+                          text.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i);
+    if (mosTableMatch) {
+      mos = mosTableMatch[1];
+    } else {
+      const mosMatch = text.match(/(?:Refreshed Standard Margin of Safety|Current Standard Margin of Safety at Market|Margin of Safety at Market|Standard Margin of Safety)[^%\r\n]*?([+-]?[0-9,.]+\%)/i) ||
+                       text.match(/Standard Margin of Safety\s*=?[^%\r\n]*?([+-]?[0-9,.]+\%)/i);
+      if (mosMatch) {
+        mos = mosMatch[1];
+        const matchIdx = mosMatch.index || 0;
+        const surrounding = text.slice(Math.max(0, matchIdx - 25), matchIdx + 65);
+        if ((surrounding.toLowerCase().includes('negative') || surrounding.toLowerCase().includes('deficit')) && !mos.startsWith('-')) {
+          mos = `-${mos.replace(/^[+-]/, '')}`;
+        }
       }
     }
   }
@@ -4284,28 +4290,42 @@ function extractFrontmatter(
     }
   }
 
-  // 4. Decision / Verdict (check Part 11 final verdict first to avoid catching intermediate turns or crosscheck tripwires)
-  let decision: string | null = null;
-  const bodyText = text.replace(/^---[\s\S]*?---\r?\n/, '');
-  const decSearchText = verdictText || bodyText;
-  // Strip template examples to prevent prompt echoes from being matched as verdicts
-  const cleanDecSearchText = decSearchText.replace(/\|\s*\*{0,2}Final Portfolio Action Directive\*{0,2}\s*\|\s*\*{0,2}INVEST\s*\/\s*PASS[^\n]*\n/gi, '');
-  const decMatch = cleanDecSearchText.match(/(?:Final Portfolio Action Directive|Portfolio Action Directive|Action Directive|Audited Portfolio Verdict|Authoritative Portfolio Verdict|Portfolio Verdict|Action on Existing (?:Holding|Shares)|Mandate Decision|Definitive Action|Definitive Verdict|EXISTING POSITION VERDICT|PORTFOLIO ALLOCATION ACTION|Allocation Action|FINAL CAPITAL ALLOCATION DECISION|Definitive Decision|Final Definitive Decision|FINAL DECISION|Investment Decision|Ultimate Verdict|Decision Classification|Final Recommendation Check|FINAL DEFINITIVE VERDICT|RECOMMENDATION|Suggested Action|Decision)[^a-zA-Z\n]{1,50}\b(INVEST|PASS|HOLD|ACCUMULATE|MAINTAIN|TRIM|LIQUIDATE|EXIT|ESCALATE(?:\s+TO\s+FULL\s+MODE)?)\b/i) ||
-                   bodyText.replace(/\|\s*\*{0,2}Final Portfolio Action Directive\*{0,2}\s*\|\s*\*{0,2}INVEST\s*\/\s*PASS[^\n]*\n/gi, '').match(/(?:Final Portfolio Action Directive|Portfolio Action Directive|Action Directive|Audited Portfolio Verdict|Authoritative Portfolio Verdict|Portfolio Verdict|Action on Existing (?:Holding|Shares)|Mandate Decision|Definitive Action|Definitive Verdict|EXISTING POSITION VERDICT|PORTFOLIO ALLOCATION ACTION|Allocation Action|FINAL CAPITAL ALLOCATION DECISION|Definitive Decision|Final Definitive Decision|FINAL DECISION|Investment Decision|Ultimate Verdict|Decision Classification|Final Recommendation Check|FINAL DEFINITIVE VERDICT|RECOMMENDATION|Definitive Verdict|VERDICT|Suggested Action|Decision)[^a-zA-Z\n]{1,50}\b(INVEST|PASS|HOLD|ACCUMULATE|MAINTAIN|TRIM|LIQUIDATE|EXIT|ESCALATE(?:\s+TO\s+FULL\s+MODE)?)\b/i);
-  if (decMatch) {
-    decision = decMatch[1].toUpperCase();
-    if (decision.includes('ESCALATE')) decision = 'ESCALATE';
-    if (decision === 'MAINTAIN') decision = 'HOLD';
-    if (decision === 'TRIM') decision = 'HOLD'; // Never-Trim Compounding Doctrine
-    if (decision === 'ACCUMULATE') decision = state.config?.portfolio?.holdsPosition ? 'ACCUMULATE' : 'INVEST';
-    if (decision === 'EXIT') decision = 'LIQUIDATE';
+  // 4. Decision / Verdict (structured footer first, then Part 11 final verdict)
+  let decision: string | null = structuredMetrics?.decision || null;
+  if (decision === 'ACCUMULATE' && !state.config?.portfolio?.holdsPosition) {
+    decision = 'INVEST';
+  }
+  if (!decision) {
+    const bodyText = text.replace(/^---[\s\S]*?---\r?\n/, '');
+    const decSearchText = verdictText || bodyText;
+    // Strip template examples to prevent prompt echoes from being matched as verdicts
+    const cleanDecSearchText = decSearchText.replace(/\|\s*\*{0,2}Final Portfolio Action Directive\*{0,2}\s*\|\s*\*{0,2}INVEST\s*\/\s*PASS[^\n]*\n/gi, '');
+    const decMatch = cleanDecSearchText.match(/(?:Final Portfolio Action Directive|Portfolio Action Directive|Action Directive|Audited Portfolio Verdict|Authoritative Portfolio Verdict|Portfolio Verdict|Action on Existing (?:Holding|Shares)|Mandate Decision|Definitive Action|Definitive Verdict|EXISTING POSITION VERDICT|PORTFOLIO ALLOCATION ACTION|Allocation Action|FINAL CAPITAL ALLOCATION DECISION|Definitive Decision|Final Definitive Decision|FINAL DECISION|Investment Decision|Ultimate Verdict|Decision Classification|Final Recommendation Check|FINAL DEFINITIVE VERDICT|RECOMMENDATION|Suggested Action|Decision)[^a-zA-Z\n]{1,50}\b(INVEST|PASS|HOLD|ACCUMULATE|MAINTAIN|TRIM|LIQUIDATE|EXIT|ESCALATE(?:\s+TO\s+FULL\s+MODE)?)\b/i) ||
+                     bodyText.replace(/\|\s*\*{0,2}Final Portfolio Action Directive\*{0,2}\s*\|\s*\*{0,2}INVEST\s*\/\s*PASS[^\n]*\n/gi, '').match(/(?:Final Portfolio Action Directive|Portfolio Action Directive|Action Directive|Audited Portfolio Verdict|Authoritative Portfolio Verdict|Portfolio Verdict|Action on Existing (?:Holding|Shares)|Mandate Decision|Definitive Action|Definitive Verdict|EXISTING POSITION VERDICT|PORTFOLIO ALLOCATION ACTION|Allocation Action|FINAL CAPITAL ALLOCATION DECISION|Definitive Decision|Final Definitive Decision|FINAL DECISION|Investment Decision|Ultimate Verdict|Decision Classification|Final Recommendation Check|FINAL DEFINITIVE VERDICT|RECOMMENDATION|Definitive Verdict|VERDICT|Suggested Action|Decision)[^a-zA-Z\n]{1,50}\b(INVEST|PASS|HOLD|ACCUMULATE|MAINTAIN|TRIM|LIQUIDATE|EXIT|ESCALATE(?:\s+TO\s+FULL\s+MODE)?)\b/i);
+    if (decMatch) {
+      decision = decMatch[1].toUpperCase();
+      if (decision.includes('ESCALATE')) decision = 'ESCALATE';
+      if (decision === 'MAINTAIN') decision = 'HOLD';
+      if (decision === 'TRIM') decision = 'HOLD'; // Never-Trim Compounding Doctrine
+      if (decision === 'ACCUMULATE') decision = state.config?.portfolio?.holdsPosition ? 'ACCUMULATE' : 'INVEST';
+      if (decision === 'EXIT') decision = 'LIQUIDATE';
+    }
   }
 
-  // 5. Lynch Archetype (support Part 9 GFM table row + Cyclical Compounder disambiguation)
-  let lynch: string | null = null;
-  const lynchTableMatch = text.match(/\|\s*\*{0,2}(Cyclical Compounder|Pure Commodity Cyclical|Wide-Moat Stalwart|Slow Grower|Stalwart|Fast Grower|Cyclical|Asset Play|Turnaround)\*{0,2}\s*\|\s*\*{0,2}ACTIVE ARCHETYPE\*{0,2}/i);
-  const lynchMatch = lynchTableMatch || text.match(/(?:Classification|Archetype Assignment|Lynch Archetype Classification|Lynch Archetype|Lynch Category)[^a-zA-Z\n]{1,30}\b(Cyclical Compounder|Pure Commodity Cyclical|Wide-Moat Stalwart|Slow Grower|Stalwart|Fast Grower|Cyclical|Asset Play|Turnaround)\b(?![,\/])/i);
-  if (lynchMatch) lynch = lynchMatch[1].trim();
+  // 5. Lynch Archetype (structured footer first, then Part 9 GFM table row)
+  let lynch: string | null = structuredMetrics?.lynch_profile || null;
+  if (!lynch) {
+    const lynchTableMatch = text.match(/\|\s*\*{0,2}(Cyclical Compounder|Pure Commodity Cyclical|Wide-Moat Stalwart|Slow Grower|Stalwart|Fast Grower|Cyclical|Asset Play|Turnaround)\*{0,2}\s*\|\s*\*{0,2}ACTIVE ARCHETYPE\*{0,2}/i);
+    const lynchMatch = lynchTableMatch || text.match(/(?:Classification|Archetype Assignment|Lynch Archetype Classification|Lynch Archetype|Lynch Category)[^a-zA-Z\n]{1,30}\b(Cyclical Compounder|Pure Commodity Cyclical|Wide-Moat Stalwart|Slow Grower|Stalwart|Fast Grower|Cyclical|Asset Play|Turnaround)\b(?![,\/])/i);
+    if (lynchMatch) lynch = lynchMatch[1].trim();
+  }
+
+  // EPV Floor for calibration log (structured footer first, then table regex)
+  let epvFloor: string | null = structuredMetrics?.epv_floor || null;
+  if (!epvFloor) {
+    const epvMatch = text.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Zero-Growth\\s+)?EPV\\s+Floor[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
+    if (epvMatch) epvFloor = `$${epvMatch[1]}`;
+  }
 
   // 6. Company Name (strictly avoid cross-line capture and peer misattribution)
   let company: string | null = null;
@@ -4332,6 +4352,29 @@ function extractFrontmatter(
                             text.match(/\*\*Company:\*\*\s*([^\r\n]+)/i);
     if (filingTitleMatch) {
       company = filingTitleMatch[1].replace(/[*#]/g, '').trim();
+    }
+  }
+
+  // Append-Only Decision Calibration Log (deduplicated by ticker + period + mode)
+  if (ticker && ticker !== "UNSPECIFIED" && iv && decision) {
+    try {
+      appendCalibrationLogEntry({
+        date: new Date().toISOString().split('T')[0],
+        ticker,
+        company: company || "",
+        period,
+        mode: state.config?.sessionMode || "full",
+        model,
+        tape_price: price ? `$${price}` : "",
+        intrinsic_value: `$${iv}`,
+        epv_floor: epvFloor || "",
+        margin_of_safety: mos || "",
+        decision,
+        lynch_profile: lynch || "",
+        holds_position: state.config?.portfolio?.holdsPosition ? "true" : "false",
+      });
+    } catch (calErr) {
+      console.warn("[Calibration Log] Non-fatal error appending entry:", calErr);
     }
   }
 
@@ -4759,6 +4802,22 @@ app.post("/api/flex/cancel-wait", (req: Request, res: Response) => {
   res.json({ success: true, wasWaiting, watcher: getFlexWatcherState() });
 });
 
+
+// Append-Only Decision Calibration Log (CSV download or ?format=json)
+app.get("/api/calibration-log", (req: Request, res: Response) => {
+  try {
+    const { csv, entries } = readCalibrationLog();
+    if (String(req.query.format || "").toLowerCase() === "json") {
+      res.json({ count: entries.length, entries });
+      return;
+    }
+    res.setHeader("Content-disposition", 'attachment; filename="decision_calibration_log.csv"');
+    res.setHeader("Content-type", "text/csv; charset=utf-8");
+    res.send(csv);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed to read calibration log." });
+  }
+});
 
 // Download full Markdown file formatted for Obsidian
 app.get("/api/session/export", async (req: Request, res: Response) => {
