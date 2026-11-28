@@ -953,130 +953,6 @@ async function prepareFileContextParts(ai: any, files: FileLog[]): Promise<any[]
 // Ingested SEC filings, transcripts, and financial datasets are formatted as an immutable prefix
 // at the beginning of each turn to trigger automatic server-side KV cache reuse and input discounts.
 
-// --- Local Ollama Integration Helpers ---
-async function fetchLocalOllamaModels(): Promise<Array<{ name: string; displayName: string }>> {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1200);
-    const res = await fetch("http://127.0.0.1:11434/api/tags", {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-    if (res.ok) {
-      const data = await res.json() as any;
-      if (Array.isArray(data.models)) {
-        return data.models.map((m: any) => ({
-          name: `ollama/${m.name}`,
-          displayName: `[Local Ollama] ${m.name}`
-        }));
-      }
-    }
-  } catch (err) {
-    // Ollama not reachable; return empty list quietly
-  }
-  return [];
-}
-
-async function prepareOllamaFileContext(files: FileLog[], maxChars: number = 40000): Promise<string> {
-  const fileBlocks: string[] = [];
-  let currentTotalChars = 0;
-
-  for (const f of files) {
-    if (f.id === "compiled-obsidian-report") continue;
-    const localCachePath = path.join(DOWNLOADS_DIR, f.id);
-    if (fs.existsSync(localCachePath)) {
-      try {
-        const fileBuffer = await fs.promises.readFile(localCachePath);
-        if (f.mimeType?.startsWith("text/") || f.name.endsWith(".txt") || f.name.endsWith(".csv") || f.name.endsWith(".md") || f.name.endsWith(".json")) {
-          let textStr = fileBuffer.toString("utf-8");
-          if (textStr.length > 15000) {
-            textStr = textStr.slice(0, 15000) + "\n\n... [TRUNCATED FOR LOCAL OLLAMA CONTEXT BUDGET] ...";
-          }
-          const block = `=== SOURCE DOCUMENT: ${f.name} (${f.auditCategory || "Document"}) ===\n${textStr}\n=== END OF DOCUMENT ===\n`;
-          if (currentTotalChars + block.length <= maxChars) {
-            fileBlocks.push(block);
-            currentTotalChars += block.length;
-          }
-        }
-      } catch (err) {
-        console.warn(`[Ollama File Context Error] Could not read file ${f.name}`, err);
-      }
-    }
-  }
-
-  return fileBlocks.join("\n\n");
-}
-
-async function generateContentWithOllama(
-  modelNameWithPrefix: string,
-  messages: Array<{ role: string; content: string }>,
-  temperature: number = 0.2
-): Promise<{ text: string; usageMetadata: { promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number } }> {
-  const rawModel = modelNameWithPrefix.replace(/^ollama\//i, "");
-
-  console.log(`[Ollama Generation Engine] Calling local model: ${rawModel} with ${messages.length} messages...`);
-
-  return new Promise((resolve, reject) => {
-    const postData = JSON.stringify({
-      model: rawModel,
-      messages: messages,
-      stream: false,
-      options: {
-        temperature: temperature,
-        num_ctx: 16384
-      }
-    });
-
-    const options: http.RequestOptions = {
-      hostname: "127.0.0.1",
-      port: 11434,
-      path: "/api/chat",
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(postData)
-      },
-      timeout: 0 // Never timeout while local model is evaluating
-    };
-
-    const req = http.request(options, (res) => {
-      let data = "";
-      res.on("data", (chunk) => {
-        data += chunk;
-      });
-      res.on("end", () => {
-        if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-          try {
-            const parsed = JSON.parse(data);
-            const responseText = parsed.message?.content || "";
-            const promptTokens = parsed.prompt_eval_count || Math.ceil(messages.reduce((sum, m) => sum + m.content.length, 0) / 4.2);
-            const candidateTokens = parsed.eval_count || Math.ceil(responseText.length / 4.2);
-            resolve({
-              text: responseText,
-              usageMetadata: {
-                promptTokenCount: promptTokens,
-                candidatesTokenCount: candidateTokens,
-                totalTokenCount: promptTokens + candidateTokens
-              }
-            });
-          } catch (e) {
-            reject(new Error("Failed to parse Ollama JSON response: " + data));
-          }
-        } else {
-          reject(new Error(`Ollama returned status ${res.statusCode}: ${data}`));
-        }
-      });
-    });
-
-    req.on("error", (err) => {
-      reject(err);
-    });
-
-    req.write(postData);
-    req.end();
-  });
-}
-
 // --- Active Retry Management for Unsupervised Resilience ---
 let activeRetryTimeout: NodeJS.Timeout | null = null;
 const activeStepRetryCounts: Map<number, number> = new Map();
@@ -1194,11 +1070,6 @@ async function sendCacheKeepAlivePing() {
   const modelToUse = state.config?.model;
   if (!modelToUse) {
     stopCacheKeepAlive();
-    return;
-  }
-  const isOllamaModel = modelToUse.toLowerCase().includes("ollama") || modelToUse.toLowerCase().includes("qwen") || modelToUse.toLowerCase().includes("gemma");
-  if (isOllamaModel) {
-    // Local Ollama models do not incur cloud billing or cloud KV cache eviction
     return;
   }
 
@@ -1567,7 +1438,6 @@ async function runStepProcessor(startingIdx: number, allowUncachedFallback = fal
       if (isCrosscheck && state.config?.crosscheckModel && state.config.crosscheckModel !== "default") {
         modelToUse = state.config.crosscheckModel;
       }
-      const temperature = isCrosscheck ? 0.0 : (step.temperature ?? 0.2);
       const thinkingLevel = resolveEffectiveThinkingLevel(modelToUse, step.thinkingLevel || "high");
       console.log(`[Executing Analyst Engine] Step ${i + 1}/${state.steps.length}: ${step.title} | Model: ${modelToUse} | Thinking: ${thinkingLevel} | Tier: ${state.config?.serviceTier || 'flex'}`);
 
@@ -1575,45 +1445,7 @@ async function runStepProcessor(startingIdx: number, allowUncachedFallback = fal
       let promptTokens = 0;
       let replyTokens = 0;
 
-      const isOllamaModel = modelToUse.toLowerCase().includes("ollama") || modelToUse.toLowerCase().includes("qwen") || modelToUse.toLowerCase().includes("gemma");
-
-      if (isOllamaModel) {
-        console.log(`[Executing Analyst Engine via Ollama] Model: ${modelToUse} (Crosscheck: ${isCrosscheck})`);
-        const ollamaMessages: Array<{ role: string; content: string }> = [
-          { role: "system", content: VALUE_INVESTING_SYSTEM_INSTRUCTION }
-        ];
-
-        const fileContextText = await prepareOllamaFileContext(state.files);
-        if (fileContextText) {
-          ollamaMessages.push({
-            role: "user",
-            content: `These are the target company's financial records, SEC filings, earnings transcripts, and supplementary CSV datasets:\n\n${fileContextText}\n\nIndex them as your reference context.`
-          });
-          ollamaMessages.push({
-            role: "assistant",
-            content: "Acknowledged. I have indexed these reference materials as my core contextual memory prefix. I am ready to perform analysis with precise citations."
-          });
-        }
-
-        state.history.forEach(msg => {
-          ollamaMessages.push({
-            role: msg.role === 'model' ? 'assistant' : 'user',
-            content: msg.text
-          });
-        });
-
-        const enforcedPrompt = buildPromptRequest(i, step);
-        ollamaMessages.push({
-          role: "user",
-          content: enforcedPrompt
-        });
-
-        const ollamaRes = await generateContentWithOllama(modelToUse, ollamaMessages, temperature);
-        responseText = ollamaRes.text || "Analyzed successfully with no direct text response.";
-        promptTokens = ollamaRes.usageMetadata.promptTokenCount;
-        replyTokens = ollamaRes.usageMetadata.candidatesTokenCount;
-        console.log(`[Ollama Telemetry] Step ${i + 1}: Prompt tokens = ${promptTokens}, Candidate tokens = ${replyTokens}`);
-      } else {
+      {
         const ai = getGeminiClient(state.customApiKey);
 
         const cleanModel = modelToUse.replace(/^models\//, "");
@@ -2092,13 +1924,11 @@ app.get("/api/session/models", async (req: Request, res: Response) => {
     // Return the top 8 latest models
     const top8 = unique.slice(0, 8);
     const limit = top8.length >= 3 ? top8 : FALLBACK_MODELS;
-    const ollamaModels = await fetchLocalOllamaModels();
 
-    res.json({ models: [...limit, ...ollamaModels] });
+    res.json({ models: limit });
   } catch (err: any) {
     console.warn(`[Dynamic Models Retrieval failed, using fallout list]`, err);
-    const ollamaModels = await fetchLocalOllamaModels();
-    res.json({ models: [...FALLBACK_MODELS, ...ollamaModels] });
+    res.json({ models: FALLBACK_MODELS });
   }
 });
 
@@ -2309,7 +2139,7 @@ app.post("/api/session/escalate", async (req: Request, res: Response) => {
 
   console.log(`[Session Escalation] Escalating ${state.config.ticker} from Slingshot Triage to Full Institutional Dossier`);
 
-  // Archive existing Mode 1 report if present
+  // Archive existing Mode 1 report to disk only (NEVER inject into state.files — preserves warm KV prefix cache and prevents Mode 1 anchoring/ASD-STE100 tone bleed into Mode 2)
   const memoFile = state.files.find(f => f.id === "compiled-obsidian-report");
   if (memoFile) {
     const memoPath = path.join(DOWNLOADS_DIR, memoFile.id);
@@ -2318,20 +2148,15 @@ app.post("/api/session/escalate", async (req: Request, res: Response) => {
       const archivePath = path.join(DOWNLOADS_DIR, archiveName);
       try {
         fs.copyFileSync(memoPath, archivePath);
-        state.files.push({
-          id: archiveName,
-          name: archiveName,
-          displayName: archiveName,
-          size: fs.statSync(archivePath).size,
-          mimeType: "text/markdown",
-          uploadedAt: new Date().toISOString(),
-          auditCategory: "Prior Dossier"
-        });
+        console.log(`[Session Escalation] Archived Mode 1 Slingshot memo to disk only (excluded from state.files): ${archiveName}`);
       } catch (e) {
         console.warn("[Session Escalation] Could not archive Slingshot memo:", e);
       }
     }
   }
+
+  // Ensure compiled Mode 1 memo is stripped from state.files so the original filing prefix remains 100% byte-for-byte invariant
+  state.files = state.files.filter(f => f.id !== "compiled-obsidian-report");
 
   // Wipe history to eliminate cognitive bias / anchoring
   state.history = [];
@@ -4131,14 +3956,11 @@ app.post("/api/session/comment", (req: Request, res: Response) => {
   res.json({ success: true, state });
 });
 
-// temperature / thinkingLevel override for dynamic step
+// thinkingLevel override for dynamic step (temperature permanently eliminated per Gemini 4 zero-sampling-params invariant)
 app.post("/api/session/step/temp", (req: Request, res: Response) => {
-  const { index, temperature, thinkingLevel } = req.body;
+  const { index, thinkingLevel } = req.body;
   const idx = Number(index);
   if (state.steps[idx]) {
-    if (temperature !== undefined) {
-      state.steps[idx].temperature = Number(temperature);
-    }
     if (thinkingLevel !== undefined) {
       state.steps[idx].thinkingLevel = thinkingLevel;
     }
@@ -4222,44 +4044,7 @@ app.post("/api/session/interrogate", async (req: Request, res: Response) => {
     let promptTokens = 0;
     let replyTokens = 0;
 
-    const isOllamaModel = modelToUse.toLowerCase().includes("ollama") || modelToUse.toLowerCase().includes("qwen") || modelToUse.toLowerCase().includes("gemma");
-
-    if (isOllamaModel) {
-      console.log(`[Interrogation via Ollama] Model: ${modelToUse}`);
-      const ollamaMessages: Array<{ role: string; content: string }> = [
-        { role: "system", content: VALUE_INVESTING_SYSTEM_INSTRUCTION }
-      ];
-
-      const fileContextText = await prepareOllamaFileContext(state.files);
-      if (fileContextText) {
-        ollamaMessages.push({
-          role: "user",
-          content: `These are the target company's financial records, SEC filings, earnings transcripts, and supplementary CSV datasets:\n\n${fileContextText}\n\nIndex them as your reference context.`
-        });
-        ollamaMessages.push({
-          role: "assistant",
-          content: "Acknowledged. I have indexed these reference materials as my core contextual memory prefix. I am ready to perform analysis with precise citations."
-        });
-      }
-
-      state.history.forEach(msg => {
-        ollamaMessages.push({
-          role: msg.role === 'model' ? 'assistant' : 'user',
-          content: msg.text
-        });
-      });
-
-      const promptMessage = `HUMAN INTERROGATION QUESTION: ${text}\n\nUsing all reference reports and data files loaded, provide a thorough response answering the human's query.`;
-      ollamaMessages.push({
-        role: "user",
-        content: promptMessage
-      });
-
-      const ollamaRes = await generateContentWithOllama(modelToUse, ollamaMessages, 0.5);
-      reply = ollamaRes.text || "Analyzed successfully with no direct reply text.";
-      promptTokens = ollamaRes.usageMetadata.promptTokenCount;
-      replyTokens = ollamaRes.usageMetadata.candidatesTokenCount;
-    } else {
+    {
       const customKey = getApiHeaderKey(req) || state.customApiKey;
       const ai = getGeminiClient(customKey);
 

@@ -2531,21 +2531,6 @@ export default function App() {
     }
   };
 
-  const adjustTemperature = async (stepIndex: number, newTemp: number) => {
-    try {
-      const res = await authFetch("/api/session/step/temp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ index: stepIndex, temperature: newTemp })
-      });
-      if (!res.ok) throw new Error("Could not adjust temperature parameter.");
-      fetchSession();
-      setTempDropdownOpen(null);
-    } catch (err: any) {
-      setErrorMessage(err.message);
-    }
-  };
-
   // Check for ticker mismatches in files
   const getTickerWarnings = () => {
     if (!session || !session.config) return [];
