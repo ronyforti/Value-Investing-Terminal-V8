@@ -306,16 +306,12 @@ const noHardcodedTickersInGuard = !hasHardcodedTickerLiteral && !hasSyntheticFal
 
 // Verify Zero Persistent File Leaks & Clean Environment Isolation
 const serverSource = fs.readFileSync(path.join(process.cwd(), "server.ts"), "utf8");
-const serverCloudSource = fs.readFileSync(path.join(process.cwd(), "server.cloud.ts"), "utf8");
 const typesSource = fs.readFileSync(path.join(process.cwd(), "src/types.ts"), "utf8");
 
 const noPersistentFileLeaks = 
   !serverSource.includes(".persistent") &&
   !serverSource.includes("toggle-persistent") &&
   !serverSource.includes("purge-unpinned") &&
-  !serverCloudSource.includes(".persistent") &&
-  !serverCloudSource.includes("toggle-persistent") &&
-  !serverCloudSource.includes("purge-unpinned") &&
   !typesSource.includes("persistent?:");
 
 const cleanIsolationActive = 
@@ -641,7 +637,6 @@ const collectActiveFiles = (dir: string): string[] => {
 
 const activeFiles = [
   path.join(process.cwd(), "server.ts"),
-  path.join(process.cwd(), "server.cloud.ts"),
   ...collectActiveFiles(path.join(process.cwd(), "src")),
   ...collectActiveFiles(path.join(process.cwd(), "scripts"))
 ];
@@ -665,10 +660,8 @@ for (const filePath of activeFiles) {
   if (modelSwitchFallbackRegex.test(content)) switchFallbackHits.push(rel);
 }
 
-const serverCloudCode = fs.readFileSync(path.join(process.cwd(), "server.cloud.ts"), "utf8");
 const initExplicitCheckPassed =
-  serverCode.includes("Explicit model selection is required") &&
-  serverCloudCode.includes("Explicit model selection is required");
+  serverCode.includes("Explicit model selection is required");
 
 const gate15Passed =
   rosterValid &&
@@ -686,13 +679,37 @@ console.log(`Selective X-High Prompt Tiering (Parts 1,3,6,7,11,12,Slingshot,Sent
 console.log(`Zero Outdated Gemini 2.5/3.x Model Strings in Active Code: ${legacyHits.length === 0 ? "PASS" : `FAIL (${legacyHits.join(", ")})`}`);
 console.log(`Zero Medium Thinking Floor Violations: ${mediumHits.length === 0 ? "PASS" : `FAIL (${mediumHits.join(", ")})`}`);
 console.log(`Zero Silent Execution Fallbacks & Zero 404/403 Switch Blocks: ${(silentFallbackHits.length === 0 && switchFallbackHits.length === 0) ? "PASS" : `FAIL (${[...silentFallbackHits, ...switchFallbackHits].join(", ")})`}`);
-console.log(`Explicit Model Selection Enforced on /api/session/init (Local & Cloud): ${initExplicitCheckPassed ? "PASS" : "FAIL"}`);
+console.log(`Explicit Model Selection Enforced on /api/session/init (server.ts): ${initExplicitCheckPassed ? "PASS" : "FAIL"}`);
 
 if (!gate15Passed) {
   console.error("FAIL: Gate 15 Gemini 4 Model Currency & Explicit Model Governance failed!");
   process.exit(1);
 }
 
-console.log("\n=== ALL 15 VERIFICATION GATES PASSED PERFECTLY ===");
+// 16. Verify Mode 1 -> Mode 2 Escalation Isolation, Single Server Source, Zero Ollama & Zero Zombie Rules (Gate 16)
+console.log("\n--- Gate 16: Escalation Isolation, Single Server, Zero Ollama & Zero Zombie Rules ---");
+const escalateIdx = serverCode.indexOf('app.post("/api/session/escalate"');
+const escalateSlice = escalateIdx >= 0 ? serverCode.slice(escalateIdx, escalateIdx + 1800) : "";
+const escalateIsolationPassed =
+  escalateSlice.includes("state.history = []") &&
+  escalateSlice.includes('state.files = state.files.filter(f => f.id !== "compiled-obsidian-report")') &&
+  !escalateSlice.includes("state.files.push(");
+
+const singleServerPassed = !fs.existsSync(path.join(process.cwd(), "server.cloud.ts"));
+const zeroOllamaPassed = !/generateContentWithOllama|fetchLocalOllamaModels|prepareOllamaFileContext/.test(serverCode);
+const sysInstrCode = fs.readFileSync(path.join(process.cwd(), "system_instructions.txt"), "utf8");
+const zeroZombieRulesPassed = !/Sloan Accrual Ratio|Beneish M-Score|Piotroski F-Score|Altman Z-Score|Net Asset Reproduction Floor \(ARV\)|Proprietary Valuation Triad/.test(sysInstrCode);
+
+console.log(`Mode 1 -> Mode 2 Escalation Isolation (Zero state.files Memo Leak & Warm KV Cache): ${escalateIsolationPassed ? "PASS" : "FAIL"}`);
+console.log(`Single Server Source of Truth (server.cloud.ts permanently retired): ${singleServerPassed ? "PASS" : "FAIL"}`);
+console.log(`Zero Dead Local Ollama Code in server.ts: ${zeroOllamaPassed ? "PASS" : "FAIL"}`);
+console.log(`Zero Zombie Banned-Metric Rules in system_instructions.txt: ${zeroZombieRulesPassed ? "PASS" : "FAIL"}`);
+
+if (!escalateIsolationPassed || !singleServerPassed || !zeroOllamaPassed || !zeroZombieRulesPassed) {
+  console.error("FAIL: Gate 16 Escalation Isolation / Single Server / Zero Ollama / Zero Zombie Rules failed!");
+  process.exit(1);
+}
+
+console.log("\n=== ALL 16 VERIFICATION GATES PASSED PERFECTLY ===");
 
 

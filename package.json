@@ -14,7 +14,6 @@
     "test:format": "tsx scripts/test_format_regression.ts",
     "test": "npm run test:python && tsx scripts/test_engine_prompts.ts && tsx scripts/test_format_regression.ts",
     "backup": "node scripts/backup.cjs",
-    "package:cloud": "node scripts/packageCloud.cjs",
     "check:gemini-docs": "tsx scripts/check_gemini_docs.ts",
     "test:diagnostics": "tsx scripts/test_terminal_diagnostics.ts"
   },
