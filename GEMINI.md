@@ -121,11 +121,13 @@ The terminal supports 3 specialized operating modes configured via `sessionMode`
 
 ## Bimodal Voice Architecture Mandate
 - **Strategic & Moat Voice (Parts 1, 2, 4, 7, 8, 9, 11):** Deep, nuanced, institutional economic reasoning emulating classical value investors. Rich qualitative depth, customer captivity, scale economics, multi-stage compounding flywheels, capital allocation philosophy, and probabilistic margin of safety synthesis.
-- **Forensic & Defense Voice (80% ASD-STE100 in Step 12, Part 10, Part 5, Part 3 Cash Flow Integrity, and Governance/Capital Allocation Audits):** Simplified Technical English adapted for audit-grade clarity and ruthless balance-sheet defense:
+- **Forensic & Defense Voice (Mode 1 & Mode 3 Bento Dashboards vs. Mode 2 Forensic Chapters — Step 12, Part 10, Part 5, Part 3 Cash Flow Integrity, Part 1 Governance/Debt Audits):**
   1. **Active Voice Only:** Strictly eliminate passive constructions.
-  2. **One Verb Per Sentence:** Maximum 20-25 words per sentence; short, punchy declarative statements with a single primary verb clause.
+  2. **Calibrated Sentence Structure:** In **Mode 1 (Slingshot)** and **Mode 3 (Sentinel)** Bento dashboards, enforce strict 15–20 word, one-verb bullets for 60-second scannability. In **Mode 2** deep forensic chapters (Parts 1, 3, 5, 10, 12), allow clear multi-clause financial reasoning where required for accounting reconciliations, footnote chains, and Step 12 mathematical proofs.
   3. **Zero Corporate Euphemisms:** Strictly eliminate vague corporate fluff ('headwinds', 'tailwinds', 'softness', 'challenging macro', 'synergies', 'right-sizing', 'streamlining', 'transitory friction'). State empirical facts and exact numbers directly.
   4. **Strict Metric-to-Finding Assertions:** Assert every finding directly: [Metric] is [Value]. [Threshold / Benchmark] was [Value]. [Audit Finding: PASS / FLAG / BREACH].
+- **3-Tier Cash Conversion Band (Vector 1 Harmonization):** `>= 85%` = `PASS`, `80%–85%` = `FLAG` (inspect working capital), `< 80%` = `BREACH` (hard forensic failure in Part 11 Gate 3 & Screener).
+- **Append-Only Decision Calibration Log & Structured Cockpit Footer:** Mode 1, Mode 3, and Mode 2 Part 11 emit a hidden `<!-- TERMINAL_METRICS_JSON: {...} -->` footer parsed first by `server.ts` (stripped cleanly by `dossierFormatGuard.ts` before export) and automatically logged to `data/decision_calibration_log.csv` (deduplicated by `ticker + period + mode`, accessible via `GET /api/calibration-log`).
 
 ## Strict Formatting Invariance Mandate (Zero Formatting Drift)
 - **Authoritative Spec & Guard:** All dossier generation, parsing, and export logic must strictly adhere to `DOSSIER_FORMAT_SPEC.md` and be enforced through [`src/utils/dossierFormatGuard.ts`](file:///c:/Users/Ronald/antigravity/Value-Investing-Terminal/src/utils/dossierFormatGuard.ts). Governed by the `.agents/skills/format-upgrade-guard` skill. Never alter prompt output structures or markdown templates without explicit instruction.

@@ -1196,6 +1196,9 @@ export function cleanMarkdownForRendering(markdown: string): string {
 
   let text = markdown;
 
+  // Strip hidden structured cockpit metrics comment blocks before final rendering
+  text = text.replace(/<!--\s*TERMINAL_METRICS_JSON:\s*\{[\s\S]*?\}\s*-->\s*/gi, "");
+
   // Pre-flight section headers snapshot for structural regression protection
   const preflightParts = Array.from(markdown.matchAll(/^(#{1,3}\s+Part\s+\d+:?[^\r\n]*)/gim)).map(m => m[1].trim());
 
