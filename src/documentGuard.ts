@@ -800,36 +800,38 @@ export function auditDocumentIntegrity(
 }
 
 /**
- * Scans cleaned quarterly/interim filing text (Form 10-Q or Form 6-K) for structural
- * Balance Sheet and Income Statement markers so thin earnings press releases cannot
- * masquerade as full interim financial statements.
+ * Scans cleaned quarterly/interim filing text (Form 10-Q or Form 6-K) for strict structural
+ * financial-statement headers (Balance Sheet, Income Statement, Cash Flows, Footnotes) so
+ * image-heavy earnings slide decks or thin press releases cannot masquerade as full interim
+ * financial statements.
  */
-export function detectFinancialStatements(text: string): { hasBalanceSheet: boolean; hasIncomeStatement: boolean } {
+export function detectFinancialStatements(text: string): {
+  hasBalanceSheet: boolean;
+  hasIncomeStatement: boolean;
+  hasCashFlows: boolean;
+  hasFinancialNotes: boolean;
+  statementScore: number;
+} {
   const low = (text || "").toLowerCase();
   const hasBalanceSheet =
-    low.includes("total assets") ||
-    low.includes("statement of financial position") ||
-    low.includes("statements of financial position") ||
-    low.includes("condensed consolidated balance sheet") ||
-    low.includes("consolidated balance sheet") ||
-    low.includes("total stockholders' equity") ||
-    low.includes("total stockholders’ equity") ||
-    low.includes("total shareholders' equity") ||
-    low.includes("total shareholders’ equity") ||
-    low.includes("total equity");
+    /statements?\s+of\s+financial\s+position/.test(low) ||
+    /(?:condensed\s+(?:consolidated\s+)?|consolidated\s+)balance\s+sheets?/.test(low) ||
+    (low.includes("total assets") && low.includes("total liabilities"));
   const hasIncomeStatement =
-    low.includes("statement of operations") ||
-    low.includes("statements of operations") ||
-    low.includes("statement of income") ||
-    low.includes("statements of income") ||
-    low.includes("statement of profit or loss") ||
-    low.includes("statements of profit or loss") ||
-    low.includes("total revenue") ||
-    low.includes("net revenue") ||
-    low.includes("interest income") ||
-    low.includes("net income") ||
-    low.includes("profit for the period");
-  return { hasBalanceSheet, hasIncomeStatement };
+    /statements?\s+of\s+(?:profit\s+or\s+loss|operations|comprehensive\s+income|income)/.test(low) ||
+    ((low.includes("total revenue") || low.includes("net revenue") || low.includes("interest income")) &&
+      (low.includes("operating income") || low.includes("income before") || low.includes("profit before")));
+  const hasCashFlows =
+    /statements?\s+of\s+cash\s+flows?/.test(low) ||
+    (low.includes("operating activities") && low.includes("investing activities"));
+  const hasFinancialNotes =
+    /notes\s+to\s+(?:the\s+)?(?:unaudited\s+)?(?:interim\s+)?(?:condensed\s+)?(?:consolidated\s+)?financial\s+statements/.test(low);
+  const statementScore =
+    (hasBalanceSheet ? 2 : 0) +
+    (hasIncomeStatement ? 2 : 0) +
+    (hasCashFlows ? 1 : 0) +
+    (hasFinancialNotes ? 1 : 0);
+  return { hasBalanceSheet, hasIncomeStatement, hasCashFlows, hasFinancialNotes, statementScore };
 }
 
 /**

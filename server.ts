@@ -2330,7 +2330,8 @@ app.post("/api/upload", async (req: Request, res: Response) => {
     }
 
     const isQuarterlyText = (matchedCategory === '10-Q' || finalName.toLowerCase().includes('10-q') || finalName.toLowerCase().includes('6-k')) && !finalName.toLowerCase().endsWith('.pdf');
-    const stmtFlags = isQuarterlyText ? detectFinancialStatements(finalBuffer.toString('utf-8')) : {};
+    const rawStmt = isQuarterlyText ? detectFinancialStatements(finalBuffer.toString('utf-8')) : null;
+    const stmtFlags = rawStmt ? { hasBalanceSheet: rawStmt.hasBalanceSheet, hasIncomeStatement: rawStmt.hasIncomeStatement } : {};
 
     const log: FileLog = {
       id: `file-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -4961,7 +4962,8 @@ async function saveAndUploadFile(name: string, content: Buffer | string, mimeTyp
   const lineCount = textStr.split('\n').length;
 
   const isQuarterlyText = (matchedCategory === '10-Q' || name.toLowerCase().includes('10-q') || name.toLowerCase().includes('6-k')) && !name.toLowerCase().endsWith('.pdf');
-  const stmtFlags = isQuarterlyText ? detectFinancialStatements(fileBuffer.toString('utf-8')) : {};
+  const rawStmt = isQuarterlyText ? detectFinancialStatements(fileBuffer.toString('utf-8')) : null;
+  const stmtFlags = rawStmt ? { hasBalanceSheet: rawStmt.hasBalanceSheet, hasIncomeStatement: rawStmt.hasIncomeStatement } : {};
 
   const log: FileLog = {
     id: `file-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -5285,6 +5287,7 @@ export async function executeSecIngest(
     reportDate: string;
     fiscalYear?: number;
     isEarnings?: boolean;
+    alternates?: Array<{ form: string; accession: string; doc: string; filingDate: string; reportDate: string; size: number }>;
   }
 
   const candidates: FilingCandidate[] = [];
@@ -5472,10 +5475,12 @@ export async function executeSecIngest(
           const within7d = anchorMs > 0 && xMs > 0 && Math.abs(anchorMs - xMs) <= 7 * 86400 * 1000;
           return within7d || (anchor.reportDate && x.reportDate === anchor.reportDate && x.isEarningsHint);
         });
-        // Rank cluster by SEC EDGAR file size descending (full financial statements first)
+        // Rank cluster by SEC EDGAR file size descending, then keep top 3 alternates
+        // so the retrieval loop can score cleaned Markdown text (immune to embedded slide images).
         windowCluster.sort((a, b) => b.size - a.size);
         const primary6K = windowCluster[0] || anchor;
-        console.log(`[SEC Ingest 6-K Guard] Selected largest same-window 6-K for ${cleanTicker}: ${primary6K.doc} (${Math.round(primary6K.size / 1024)} KB) out of ${windowCluster.length} filings around ${anchor.filingDate}`);
+        const alternates = windowCluster.slice(0, 3);
+        console.log(`[SEC Ingest 6-K Guard] Identified ${alternates.length} same-window 6-K candidate(s) for ${cleanTicker} around ${anchor.filingDate}: ${alternates.map(a => `${a.doc} (${Math.round(a.size / 1024)} KB)`).join(', ')}`);
         candidates.push({
           form: primary6K.form,
           category: "10-Q",
@@ -5484,7 +5489,8 @@ export async function executeSecIngest(
           doc: primary6K.doc,
           filingDate: primary6K.filingDate,
           reportDate: primary6K.reportDate,
-          isEarnings: true
+          isEarnings: true,
+          alternates
         });
       }
     }
@@ -5578,54 +5584,98 @@ export async function executeSecIngest(
   const uploadResults: any[] = [];
 
   for (const item of candidates) {
-    const accessionNoDashes = item.accession.replace(/-/g, '');
     try {
-      const rawHtml = await fetchEdgarDocumentWithExhibits(cik, accessionNoDashes, item.doc, secUserAgent);
-      const meta = {
-        company: companyName,
-        filed_date: item.filingDate,
-        period_date: item.reportDate,
-        fye: fyEndFormatted
-      };
+      let mdContent = "";
+      let activeItem = item;
 
-      const mdContent = cleanSecHtmlToMarkdown(rawHtml, item.resolvedType, meta);
+      if (item.resolvedType === "6-K_Quarterly" && Array.isArray((item as any).alternates) && (item as any).alternates.length > 1) {
+        const scored: Array<{ alt: any; md: string; score: number; len: number; flags: ReturnType<typeof detectFinancialStatements> }> = [];
+        for (const alt of (item as any).alternates) {
+          try {
+            const altAcc = String(alt.accession).replace(/-/g, '');
+            const altHtml = await fetchEdgarDocumentWithExhibits(cik, altAcc, alt.doc, secUserAgent);
+            const altMeta = {
+              company: companyName,
+              filed_date: alt.filingDate,
+              period_date: alt.reportDate,
+              fye: fyEndFormatted
+            };
+            const altMd = cleanSecHtmlToMarkdown(altHtml, item.resolvedType, altMeta);
+            const flags = detectFinancialStatements(altMd);
+            scored.push({ alt, md: altMd, score: flags.statementScore, len: altMd.length, flags });
+          } catch (altErr: any) {
+            console.warn(`[SEC Ingest 6-K Alt Warning] Failed fetching ${alt.doc}:`, altErr?.message || altErr);
+          }
+        }
+        if (scored.length > 0) {
+          scored.sort((a, b) => (b.score - a.score) || (b.len - a.len));
+          const winner = scored[0];
+          mdContent = winner.md;
+          activeItem = {
+            ...item,
+            form: winner.alt.form,
+            accession: winner.alt.accession,
+            doc: winner.alt.doc,
+            filingDate: winner.alt.filingDate,
+            reportDate: winner.alt.reportDate
+          };
+          console.log(
+            `[SEC Ingest 6-K Content Rank] Winner for ${cleanTicker}: ${winner.alt.doc} ` +
+            `(score=${winner.score}/6, ${Math.round(winner.len / 1024)} KB text, BS=${winner.flags.hasBalanceSheet}, IS=${winner.flags.hasIncomeStatement}) ` +
+            `vs [${scored.slice(1).map(s => `${s.alt.doc}: score=${s.score}/6, ${Math.round(s.len / 1024)} KB`).join('; ')}]`
+          );
+        }
+      }
+
+      if (!mdContent) {
+        const accessionNoDashes = activeItem.accession.replace(/-/g, '');
+        const rawHtml = await fetchEdgarDocumentWithExhibits(cik, accessionNoDashes, activeItem.doc, secUserAgent);
+        const meta = {
+          company: companyName,
+          filed_date: activeItem.filingDate,
+          period_date: activeItem.reportDate,
+          fye: fyEndFormatted
+        };
+        mdContent = cleanSecHtmlToMarkdown(rawHtml, activeItem.resolvedType, meta);
+      }
+
       let datePart = "";
-      if (item.category === "8-K" || item.resolvedType.includes("Event")) {
-        const rawDate = item.filingDate.replace(/-/g, '');
-        const sameDayCount = candidates.filter(c => (c.category === "8-K" || c.resolvedType.includes("Event")) && c.filingDate === item.filingDate).length;
-        datePart = sameDayCount > 1 ? `${rawDate}_${item.accession.slice(-4)}` : rawDate;
-      } else if (item.fiscalYear) {
-        datePart = String(item.fiscalYear);
-      } else if (item.reportDate) {
+      if (activeItem.category === "8-K" || activeItem.resolvedType.includes("Event")) {
+        const rawDate = activeItem.filingDate.replace(/-/g, '');
+        const sameDayCount = candidates.filter(c => (c.category === "8-K" || c.resolvedType.includes("Event")) && c.filingDate === activeItem.filingDate).length;
+        datePart = sameDayCount > 1 ? `${rawDate}_${activeItem.accession.slice(-4)}` : rawDate;
+      } else if (activeItem.fiscalYear) {
+        datePart = String(activeItem.fiscalYear);
+      } else if (activeItem.reportDate) {
         const fyeMonth = parseInt(fyeStr.slice(0, 2), 10) || 12;
-        const rYear = parseInt(item.reportDate.slice(0, 4), 10);
-        const rMonth = parseInt(item.reportDate.slice(5, 7), 10);
-        const rDay = parseInt(item.reportDate.slice(8, 10), 10) || 1;
+        const rYear = parseInt(activeItem.reportDate.slice(0, 4), 10);
+        const rMonth = parseInt(activeItem.reportDate.slice(5, 7), 10);
+        const rDay = parseInt(activeItem.reportDate.slice(8, 10), 10) || 1;
         // 52/53-week fiscal year calendar defense:
         // If report date spills 1-6 days into next month after fiscal year end (e.g. Dec 2 for a Nov 30 FYE),
         // it belongs to current fiscal year (rYear), not rYear + 1.
         const isMonthSpillover = rMonth === (fyeMonth % 12) + 1 && rDay <= 6;
         datePart = String((fyeMonth < 12 && rMonth > fyeMonth && !isMonthSpillover) ? rYear + 1 : rYear);
       } else {
-        datePart = item.filingDate.slice(0, 4);
+        datePart = activeItem.filingDate.slice(0, 4);
       }
-      const fileName = `${cleanTicker}_${item.resolvedType}_${datePart}.md`;
+      const fileName = `${cleanTicker}_${activeItem.resolvedType}_${datePart}.md`;
 
-      const log = await saveAndUploadFile(fileName, mdContent, "text/markdown", reqHeaderKey, item.category);
-      const isAmended = item.form.includes('/A') || item.resolvedType.includes('/A');
+      const log = await saveAndUploadFile(fileName, mdContent, "text/markdown", reqHeaderKey, activeItem.category);
+      const isAmended = activeItem.form.includes('/A') || activeItem.resolvedType.includes('/A');
       log.isAmended = isAmended;
-      log.filingDate = item.filingDate;
-      log.reportDate = item.reportDate;
+      log.filingDate = activeItem.filingDate;
+      log.reportDate = activeItem.reportDate;
 
       uploadResults.push({
         fileName: log.name,
-        category: item.category,
-        resolvedType: item.resolvedType,
-        isEarnings: item.isEarnings,
+        category: activeItem.category,
+        resolvedType: activeItem.resolvedType,
+        isEarnings: activeItem.isEarnings,
         tokens: log.tokens,
         isAmended,
-        filingDate: item.filingDate,
-        reportDate: item.reportDate,
+        filingDate: activeItem.filingDate,
+        reportDate: activeItem.reportDate,
         lineCount: log.lineCount
       });
     } catch (docErr: any) {
