@@ -800,6 +800,39 @@ export function auditDocumentIntegrity(
 }
 
 /**
+ * Scans cleaned quarterly/interim filing text (Form 10-Q or Form 6-K) for structural
+ * Balance Sheet and Income Statement markers so thin earnings press releases cannot
+ * masquerade as full interim financial statements.
+ */
+export function detectFinancialStatements(text: string): { hasBalanceSheet: boolean; hasIncomeStatement: boolean } {
+  const low = (text || "").toLowerCase();
+  const hasBalanceSheet =
+    low.includes("total assets") ||
+    low.includes("statement of financial position") ||
+    low.includes("statements of financial position") ||
+    low.includes("condensed consolidated balance sheet") ||
+    low.includes("consolidated balance sheet") ||
+    low.includes("total stockholders' equity") ||
+    low.includes("total stockholders’ equity") ||
+    low.includes("total shareholders' equity") ||
+    low.includes("total shareholders’ equity") ||
+    low.includes("total equity");
+  const hasIncomeStatement =
+    low.includes("statement of operations") ||
+    low.includes("statements of operations") ||
+    low.includes("statement of income") ||
+    low.includes("statements of income") ||
+    low.includes("statement of profit or loss") ||
+    low.includes("statements of profit or loss") ||
+    low.includes("total revenue") ||
+    low.includes("net revenue") ||
+    low.includes("interest income") ||
+    low.includes("net income") ||
+    low.includes("profit for the period");
+  return { hasBalanceSheet, hasIncomeStatement };
+}
+
+/**
  * Checks an individual file for potential substance issues (truncated dialogue, preview stubs, small files).
  */
 export function checkFileSubstance(file: {
@@ -809,6 +842,8 @@ export function checkFileSubstance(file: {
   tokens?: number;
   size?: number;
   lineCount?: number;
+  hasBalanceSheet?: boolean;
+  hasIncomeStatement?: boolean;
 }): FileSubstanceIssue | null {
   const nameLower = file.name.toLowerCase();
   const category = file.auditCategory || file.category || "";
@@ -853,16 +888,30 @@ export function checkFileSubstance(file: {
 
   if (is10Q) {
     if (!nameLower.includes("8-k") && !nameLower.includes("item2.02")) {
-      if ((tokens > 0 && tokens < 2000) || (tokens === 0 && size > 0 && size < 20000)) {
+      if (file.hasBalanceSheet === false || file.hasIncomeStatement === false) {
+        const missingParts = [
+          file.hasBalanceSheet === false ? "Balance Sheet" : null,
+          file.hasIncomeStatement === false ? "Income Statement" : null
+        ].filter(Boolean).join(" & ");
         return {
           fileName: file.name,
           category: "10-Q",
           tokens,
           size,
-          expectedMinTokens: 2000,
+          expectedMinTokens: 8000,
+          reason: `Form 10-Q / 6-K (${tokens > 0 ? `${tokens.toLocaleString()} tokens` : `${Math.round(size / 1024)} KB`}) is missing ${missingParts} markers. Likely an earnings press release rather than full interim financial statements.`
+        };
+      }
+      if ((tokens > 0 && tokens < 8000) || (tokens === 0 && size > 0 && size < 35000)) {
+        return {
+          fileName: file.name,
+          category: "10-Q",
+          tokens,
+          size,
+          expectedMinTokens: 8000,
           reason: tokens > 0
-            ? `Form 10-Q / 6-K contains only ${tokens.toLocaleString()} tokens (expected >= 2,000). May only contain cover/TOC.`
-            : `Form 10-Q / 6-K file size is only ${Math.round(size / 1024)} KB (< 20 KB).`
+            ? `Form 10-Q / 6-K contains only ${tokens.toLocaleString()} tokens (expected >= 8,000 for full interim financial statements). May be an earnings press release or cover/TOC.`
+            : `Form 10-Q / 6-K file size is only ${Math.round(size / 1024)} KB (< 35 KB).`
         };
       }
     }
@@ -916,7 +965,10 @@ export function checkFileSubstance(file: {
 }
 
 /**
- * Audits all staged files for potential substance issues (truncated dialogue, preview stubs).
+ * Audits all staged files for potential substance issues (truncated dialogue, preview stubs,
+ * or FPI Form 6-K press releases missing full interim financial statements).
+ * If at least one staged 10-Q / 6-K passes full substance + statement checks, a companion
+ * press-release 6-K staged alongside it is exempted from blocking the run.
  */
 export function auditFilesSubstance(files: Array<{
   name: string;
@@ -925,11 +977,23 @@ export function auditFilesSubstance(files: Array<{
   tokens?: number;
   size?: number;
   lineCount?: number;
+  hasBalanceSheet?: boolean;
+  hasIncomeStatement?: boolean;
 }>): FileSubstanceReport {
+  const hasFullQuarterlyStatements = files.some(f => {
+    const n = (f.name || "").toLowerCase();
+    const cat = f.auditCategory || f.category || "";
+    const isQ = cat === "10-Q" || n.includes("10-q") || n.includes("6-k");
+    return isQ && !n.includes("8-k") && checkFileSubstance(f) === null;
+  });
+
   const issues: FileSubstanceIssue[] = [];
   for (const f of files) {
     const issue = checkFileSubstance(f);
     if (issue) {
+      if (issue.category === "10-Q" && hasFullQuarterlyStatements) {
+        continue;
+      }
       issues.push(issue);
     }
   }

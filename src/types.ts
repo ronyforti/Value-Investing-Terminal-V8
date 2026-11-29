@@ -85,6 +85,8 @@ export interface FileLog {
   reportDate?: string;
   lineCount?: number;
   fileUriVerifiedAt?: number;
+  hasBalanceSheet?: boolean;
+  hasIncomeStatement?: boolean;
 }
 
 export interface AuditCheck {

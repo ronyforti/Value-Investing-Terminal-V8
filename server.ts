@@ -30,7 +30,7 @@ import { sanitizeApiKey, maskApiKey } from "./src/utils/apiKeyUtils.js";
 import { MASTER_PROMPTS, CROSSCHECK_PROMPT, SLINGSHOT_PROMPT, SENTINEL_PROMPT, STEP_CHAPTER_TITLES } from "./src/prompts.js";
 import { ExecutionMode, SessionMode, SessionState, FileLog, AuditCheck, StepOutput, CustomMessage, PortfolioContext, CurrencyAuditResult, DocumentIntegrityReport, HybridConfig, CacheKeepAliveState, PythonValuationResult, ThinkingLevel } from "./src/types.js";
 import { auditFinancialCsv, harmonizeFinancialCsv } from "./src/currencyGuard.js";
-import { auditDocumentIntegrity, auditFileIntegrity, auditFilesSubstance, checkFileSubstance, parsePeriodString, isSequentialQuarterAhead, formatNormalizedPeriod, isInterimEarningsRelease, detectAuditCategory, runAudit as runAuditCore } from "./src/documentGuard.js";
+import { auditDocumentIntegrity, auditFileIntegrity, auditFilesSubstance, checkFileSubstance, detectFinancialStatements, parsePeriodString, isSequentialQuarterAhead, formatNormalizedPeriod, isInterimEarningsRelease, detectAuditCategory, runAudit as runAuditCore } from "./src/documentGuard.js";
 import { batchManager } from "./src/batchManager.js";
 import { sendNtfyNotification, sendEmailNotification, sendTelegramNotification, detectTelegramChatId, dispatchNotification } from "./src/services/notificationService.js";
 import { extractStructuredMetricsBlock, appendCalibrationLogEntry, readCalibrationLog } from "./src/utils/calibrationLog.js";
@@ -2329,6 +2329,9 @@ app.post("/api/upload", async (req: Request, res: Response) => {
       console.warn(`[Gemini Token Count Warning] Could not count tokens via Gemini API, falling back to estimate for ${finalName}`, tokenErr);
     }
 
+    const isQuarterlyText = (matchedCategory === '10-Q' || finalName.toLowerCase().includes('10-q') || finalName.toLowerCase().includes('6-k')) && !finalName.toLowerCase().endsWith('.pdf');
+    const stmtFlags = isQuarterlyText ? detectFinancialStatements(finalBuffer.toString('utf-8')) : {};
+
     const log: FileLog = {
       id: `file-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       name: finalName,
@@ -2339,7 +2342,8 @@ app.post("/api/upload", async (req: Request, res: Response) => {
       geminiUri: activeFile.uri,
       geminiName: activeFile.name,
       displayName: finalName,
-      tokens: computedTokens
+      tokens: computedTokens,
+      ...stmtFlags
     };
 
     // Cache physical file on local container disk for external downloads
@@ -4956,6 +4960,9 @@ async function saveAndUploadFile(name: string, content: Buffer | string, mimeTyp
   const textStr = typeof content === "string" ? content : content.toString('utf-8');
   const lineCount = textStr.split('\n').length;
 
+  const isQuarterlyText = (matchedCategory === '10-Q' || name.toLowerCase().includes('10-q') || name.toLowerCase().includes('6-k')) && !name.toLowerCase().endsWith('.pdf');
+  const stmtFlags = isQuarterlyText ? detectFinancialStatements(fileBuffer.toString('utf-8')) : {};
+
   const log: FileLog = {
     id: `file-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     name,
@@ -4967,7 +4974,8 @@ async function saveAndUploadFile(name: string, content: Buffer | string, mimeTyp
     geminiName: activeGeminiName,
     displayName: name,
     tokens: computedTokens,
-    lineCount
+    lineCount,
+    ...stmtFlags
   };
 
   // Cache physical copy of generated file on container disk for user download
@@ -5417,47 +5425,67 @@ export async function executeSecIngest(
         candidates.push(chosenQuarterly);
       }
     } else {
-      let foundQuarterly6K = false;
-      for (let i = 0; i < Math.min(recent.form.length, 50); i++) {
+      // Foreign Private Issuer (FPI) 6-K Selection:
+      // Collect all 6-Ks in the latest earnings window (±7 days) and rank by SEC EDGAR file size
+      // so full Interim Financial Statements (e.g., 2 MB nufs3q26_6k.htm) ALWAYS win over
+      // shorter same-day earnings press releases (e.g., 16 KB nupr3q26_6k.htm).
+      const allSixKs: Array<{
+        idx: number;
+        form: string;
+        accession: string;
+        doc: string;
+        filingDate: string;
+        reportDate: string;
+        size: number;
+        isEarningsHint: boolean;
+      }> = [];
+      for (let i = 0; i < Math.min(recent.form.length, 60); i++) {
         if (recent.form[i] === "6-K" || recent.form[i] === "6-K/A") {
           const doc = (recent.primaryDocument[i] || "").toLowerCase();
           const desc = (recent.primaryDocDescription?.[i] || "").toLowerCase();
-          const isEarnings = doc.includes("quarter") || doc.includes("interim") || doc.includes("half") || 
-                             doc.includes("financial") || doc.includes("q1") || doc.includes("q2") || 
-                             doc.includes("q3") || doc.includes("results") || doc.includes("epr") ||
-                             desc.includes("quarter") || desc.includes("interim") || desc.includes("results") || desc.includes("financial");
-          if (isEarnings) {
-            candidates.push({
-              form: recent.form[i],
-              category: "10-Q",
-              resolvedType: "6-K_Quarterly",
-              accession: recent.accessionNumber[i],
-              doc: recent.primaryDocument[i],
-              filingDate: recent.filingDate[i],
-              reportDate: recent.reportDate[i],
-              isEarnings: true
-            });
-            foundQuarterly6K = true;
-            break;
-          }
+          const fSize = Number(recent.size?.[i] || 0);
+          const isEarningsHint =
+            doc.includes("quarter") || doc.includes("interim") || doc.includes("half") ||
+            doc.includes("financial") || doc.includes("fs") || doc.includes("q1") ||
+            doc.includes("q2") || doc.includes("q3") || doc.includes("1q") ||
+            doc.includes("2q") || doc.includes("3q") || doc.includes("results") ||
+            doc.includes("epr") || doc.includes("earnings") ||
+            desc.includes("quarter") || desc.includes("interim") || desc.includes("results") || desc.includes("financial");
+          allSixKs.push({
+            idx: i,
+            form: recent.form[i],
+            accession: recent.accessionNumber[i],
+            doc: recent.primaryDocument[i],
+            filingDate: recent.filingDate[i],
+            reportDate: recent.reportDate[i],
+            size: fSize,
+            isEarningsHint
+          });
         }
       }
-      // Fallback if no specific earnings 6-K detected: use the most recent 6-K
-      if (!foundQuarterly6K) {
-        for (let i = 0; i < recent.form.length; i++) {
-          if (recent.form[i] === "6-K") {
-            candidates.push({
-              form: "6-K",
-              category: "10-Q",
-              resolvedType: "6-K_Interim",
-              accession: recent.accessionNumber[i],
-              doc: recent.primaryDocument[i],
-              filingDate: recent.filingDate[i],
-              reportDate: recent.reportDate[i]
-            });
-            break;
-          }
-        }
+
+      const anchor = allSixKs.find(x => x.isEarningsHint) || allSixKs[0];
+      if (anchor) {
+        const anchorMs = Date.parse(anchor.filingDate) || 0;
+        const windowCluster = allSixKs.filter(x => {
+          const xMs = Date.parse(x.filingDate) || 0;
+          const within7d = anchorMs > 0 && xMs > 0 && Math.abs(anchorMs - xMs) <= 7 * 86400 * 1000;
+          return within7d || (anchor.reportDate && x.reportDate === anchor.reportDate && x.isEarningsHint);
+        });
+        // Rank cluster by SEC EDGAR file size descending (full financial statements first)
+        windowCluster.sort((a, b) => b.size - a.size);
+        const primary6K = windowCluster[0] || anchor;
+        console.log(`[SEC Ingest 6-K Guard] Selected largest same-window 6-K for ${cleanTicker}: ${primary6K.doc} (${Math.round(primary6K.size / 1024)} KB) out of ${windowCluster.length} filings around ${anchor.filingDate}`);
+        candidates.push({
+          form: primary6K.form,
+          category: "10-Q",
+          resolvedType: "6-K_Quarterly",
+          accession: primary6K.accession,
+          doc: primary6K.doc,
+          filingDate: primary6K.filingDate,
+          reportDate: primary6K.reportDate,
+          isEarnings: true
+        });
       }
     }
   }
