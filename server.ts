@@ -5004,6 +5004,76 @@ async function saveAndUploadFile(name: string, content: Buffer | string, mimeTyp
   return log;
 }
 
+function decodeHtmlEntities(input: string): string {
+  if (!input) return "";
+  const namedMap: Record<string, string> = {
+    nbsp: " ",
+    tab: " ",
+    amp: "&",
+    quot: "\"",
+    apos: "'",
+    lt: "<",
+    gt: ">",
+    rsquo: "'",
+    lsquo: "'",
+    rdquo: "\"",
+    ldquo: "\"",
+    ndash: "-",
+    mdash: "—",
+    bull: "-",
+    middot: "·",
+    divide: "/",
+    times: "x",
+    plusmn: "+/-",
+    deg: "°",
+    euro: "€",
+    pound: "£",
+    yen: "¥",
+    copy: "(c)",
+    reg: "(R)",
+    aacute: "á",
+    agrave: "à",
+    atilde: "ã",
+    acirc: "â",
+    eacute: "é",
+    ecirc: "ê",
+    iacute: "í",
+    oacute: "ó",
+    otilde: "õ",
+    ocirc: "ô",
+    uacute: "ú",
+    ccedil: "ç",
+    ntilde: "ñ",
+    Aacute: "Á",
+    Atilde: "Ã",
+    Eacute: "É",
+    Iacute: "Í",
+    Oacute: "Ó",
+    Otilde: "Õ",
+    Uacute: "Ú",
+    Ccedil: "Ç",
+    Ntilde: "Ñ",
+  };
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      if (code === 9 || code === 160) return " ";
+      if (code < 32 || code > 0x10ffff) return " ";
+      try { return String.fromCodePoint(code); } catch { return " "; }
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = parseInt(dec, 10);
+      if (code === 9 || code === 160) return " ";
+      if (code < 32 || code > 0x10ffff) return " ";
+      try { return String.fromCodePoint(code); } catch { return " "; }
+    })
+    .replace(/&([a-zA-Z]+);/g, (match, name) => {
+      if (name in namedMap) return namedMap[name];
+      const lower = name.toLowerCase();
+      return lower in namedMap ? namedMap[lower] : match;
+    });
+}
+
 function cleanSecHtmlToMarkdown(htmlContent: string, filingType: string, metadata: any): string {
   let output = htmlContent;
   
@@ -5011,7 +5081,7 @@ function cleanSecHtmlToMarkdown(htmlContent: string, filingType: string, metadat
   output = output.replace(/<ix:header[\s\S]*?<\/ix:header>/gi, '');
   output = output.replace(/&lt;\?xml[\s\S]*?\?&gt;/gi, '');
   output = output.replace(/<\?xml[\s\S]*?\?>/gi, '');
-  output = output.replace(/&lt;!--[\s\S]*?--&gt;/g, '');
+  output = output.replace(/&lt;!--[\s\S]*?--&gt;/gi, '');
   output = output.replace(/&lt;\/?[a-z]{2,8}:[a-z0-9_-]+[\s\S]*?&gt;/gi, '');
   output = output.replace(/<\/?[a-z]{2,8}:[a-z0-9_-]+[^>]*?>/gi, '');
 
@@ -5026,20 +5096,41 @@ function cleanSecHtmlToMarkdown(htmlContent: string, filingType: string, metadat
   // Remove hidden display:none elements
   output = output.replace(/<[^>]*?style\s*=\s*['"]\s*display\s*:\s*none[\s\S]*?\/?>[\s\S]*?<\/div>/gi, '');
   
-  // Map tables to markdown-like tables with delimiters (preserving both td and th headers)
-  // Collapse newlines inside table cells first to prevent markdown row splitting
-  output = output.replace(/<(?:td|th)\b[^>]*>[\s\S]*?<\/(?:td|th)>/gi, match => match.replace(/\r?\n/g, ' '));
+  // Map HTML table rows to clean single-line Markdown rows, dropping empty EDGAR spacer cells
+  // while preserving 100% of non-empty values (including $, negative parens, %, dashes, and labels)
+  output = output.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_rowMatch, rowInner: string) => {
+    const cells: string[] = [];
+    const cellRegex = /<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = cellRegex.exec(rowInner)) !== null) {
+      const cleanedCell = decodeHtmlEntities(m[1].replace(/<[^>]*?>/g, ' '))
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanedCell.length > 0) {
+        cells.push(cleanedCell);
+      }
+    }
+    if (cells.length === 0) {
+      // Fallback for rare malformed rows without <td>/<th> tags
+      const fallbackText = decodeHtmlEntities(rowInner.replace(/<[^>]*?>/g, ' '))
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return fallbackText.length > 0 ? `\n${fallbackText}\n` : '';
+    }
+    return `\n| ${cells.join(' | ')} |\n`;
+  });
+
+  // Safe fallback for any unclosed/malformed table tags outside matched <tr>...</tr> blocks
   output = output.replace(/<\/tr>/gi, '\n');
-  output = output.replace(/<tr[^>]*?>/gi, '| ');
   output = output.replace(/<\/(?:td|th)>/gi, ' | ');
-  output = output.replace(/<(?:td|th)[^>]*?>/gi, '');
 
   // Strip remaining HTML tags
   output = output.replace(/<[^>]*?>/g, '');
 
-  // Replace common HTML space entities
-  output = output.replace(/&nbsp;/g, ' ');
-  output = output.replace(/&#160;/g, ' ');
+  // Decode HTML entities (&#9;, &nbsp;, smart quotes, dashes, accented characters, etc.)
+  output = decodeHtmlEntities(output);
 
   // Strip raw leftovers of entity elements, namespace strings, or raw SGML tags
   output = output.replace(/^[?\s]*xml version=[\s\S]*?\?[?\s]*$/gim, '');
@@ -5063,6 +5154,12 @@ function cleanSecHtmlToMarkdown(htmlContent: string, filingType: string, metadat
     const cutoffIndex = searchArea.search(/\n(ITEM\s*19\.|SIGNATURES\b)/gi);
     if (cutoffIndex !== -1) {
       output = output.slice(0, skipLength + cutoffIndex) + "\n\n> [... ADMINISTRATIVE EXHIBITS / SIGNATURES STRIPPED FOR TOKEN CONSERVATION ...]\n";
+    }
+  } else if (fType.includes("6-K")) {
+    const searchArea = output.slice(skipLength);
+    const cutoffIndex = searchArea.search(/\nSIGNATURES\b/gi);
+    if (cutoffIndex !== -1) {
+      output = output.slice(0, skipLength + cutoffIndex) + "\n\n> [... SIGNATURES STRIPPED FOR TOKEN CONSERVATION ...]\n";
     }
   } else if (fType.includes("10-K") || fType.includes("10-Q")) {
     const searchArea = output.slice(skipLength);
