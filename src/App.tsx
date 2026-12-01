@@ -1496,8 +1496,7 @@ export default function App() {
 
   // Dynamic models retrieval state
   const [modelOptions, setModelOptions] = useState<Array<{ name: string; displayName: string }>>([
-    { name: "models/gemini-4-carbon", displayName: "Gemini 4 Carbon (Frontier Deepest Verification)" },
-    { name: "models/gemini-4-argon", displayName: "Gemini 4 Argon (Frontier Lowest-Hallucination Reasoning)" },
+    { name: "models/gemini-4-carbon", displayName: "Gemini 4 Carbon (Frontier Flagship Reasoning • high)" },
     { name: "models/gemini-4-neon", displayName: "Gemini 4 Neon (Frontier High-Speed Reasoning • xhigh)" },
     { name: "models/gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen (Fast Gemini 4 Workhorse • xhigh)" }
   ]);
@@ -3383,7 +3382,7 @@ export default function App() {
                           type="text"
                           value={customCrosscheckModelId}
                           onChange={(e) => setCustomCrosscheckModelId(e.target.value)}
-                          placeholder="e.g. gemini-4-argon"
+                          placeholder="e.g. gemini-4-carbon"
                           className="w-full bg-[#0a0d14] border border-slate-700 focus:border-[#10B981] focus:outline-none rounded-xl px-3.5 py-1.5 text-xs font-mono text-white placeholder-slate-500"
                         />
                       </div>
@@ -4977,7 +4976,7 @@ export default function App() {
                                   <button
                                     key={lvl}
                                     onClick={() => adjustThinkingLevel(st.index, lvl)}
-                                    title={lvl === "xhigh" ? "X-High (Supported natively on Neon & Hydrogen; auto-clamped to High on Carbon & Argon)" : undefined}
+                                    title={lvl === "xhigh" ? "X-High (Supported natively on Neon & Hydrogen; auto-clamped to High on Carbon)" : undefined}
                                     className="block w-full text-left px-2 py-1 text-[10px] font-mono text-slate-300 hover:bg-[#10B981] hover:text-[#0d0f14]"
                                   >
                                     {lvl === "xhigh" ? "X-High (Max)" : lvl === "high" ? "High (Deep)" : lvl === "medium" ? "Med (Standard)" : "Low (Fast)"}

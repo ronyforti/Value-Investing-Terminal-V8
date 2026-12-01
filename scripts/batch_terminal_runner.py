@@ -38,14 +38,17 @@ class AutomatedBatchTerminalRunner:
                  system_instruction_path: str = None,
                  model_name: str = ""):
         if not model_name or not str(model_name).strip():
-            raise ValueError("Execution blocked: Explicit model selection required. Pass --model=<gemini-4-carbon|gemini-4-argon|gemini-4-neon|gemini-4-hydrogen>.")
+            raise ValueError("Execution blocked: Explicit model selection required. Pass --model=<gemini-4-carbon|gemini-4-neon|gemini-4-hydrogen>.")
         self.repo_root = REPO_ROOT
         self.staging_dir = staging_dir
         self.cache_dir = cache_dir
         self.vault_dossier_dir = vault_dossier_dir
         self.prompts_path = prompts_path or os.path.join(self.repo_root, "prompts.json")
         self.system_instruction_path = system_instruction_path or os.path.join(self.repo_root, "system_instructions.txt")
-        self.model_name = str(model_name).strip()
+        clean_model = str(model_name).strip()
+        if "gemini-4-argon" in clean_model.lower():
+            clean_model = "models/gemini-4-carbon" if clean_model.startswith("models/") else "gemini-4-carbon"
+        self.model_name = clean_model
         self.client = genai.Client(api_key=api_key, http_options={'timeout': 1200000})
         self.prompts = self.load_prompts()
         self.system_instruction = self.load_system_instruction()
@@ -352,7 +355,7 @@ def main():
     parser = argparse.ArgumentParser(description="Automated Value Investing Terminal Batch Runner")
     parser.add_argument("--tickers", type=str, help="Comma-separated list of tickers (e.g. DXC,WLKP,FMX)")
     parser.add_argument("--shortlist-csv", type=str, help="Path to Gemma 4 Triage Shortlist CSV file")
-    parser.add_argument("--model", type=str, default="", help="Explicit Gemini 4 model ID (required: gemini-4-carbon, gemini-4-argon, gemini-4-neon, or gemini-4-hydrogen)")
+    parser.add_argument("--model", type=str, default="", help="Explicit Gemini 4 model ID (required: gemini-4-carbon, gemini-4-neon, or gemini-4-hydrogen)")
     args = parser.parse_args()
 
     if not args.model or not args.model.strip():
@@ -362,7 +365,6 @@ def main():
             f"Batch runner invoked for {args.tickers or args.shortlist_csv or 'queue'}, but no --model was provided.\n\n"
             "Available Gemini 4 models:\n"
             "• models/gemini-4-carbon\n"
-            "• models/gemini-4-argon\n"
             "• models/gemini-4-neon\n"
             "• models/gemini-4-hydrogen"
         )

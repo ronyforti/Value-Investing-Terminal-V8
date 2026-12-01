@@ -43,8 +43,8 @@ import { parseCrosscheckVerdict } from "./src/utils/dossierFormatGuard.js";
 import { probeFlexTierAvailability, getFlexWatcherState, startFlexWatcher, cancelFlexWatcher } from "./src/services/flexProbeService.js";
 import { runPythonValuation, synthesizeDoubleBlindSection } from "./src/services/valuationBridge.js";
 import { locatePriorDossier } from "./src/services/priorDossierLocator.js";
-import { supportsXHighThinking, resolveEffectiveThinkingLevel, isFrontierModel } from "./src/utils/modelGovernance.js";
-export { supportsXHighThinking, resolveEffectiveThinkingLevel, isFrontierModel };
+import { CURATED_GEMINI4_MODELS, normalizeActiveGemini4Model, supportsXHighThinking, resolveEffectiveThinkingLevel, isFrontierModel } from "./src/utils/modelGovernance.js";
+export { CURATED_GEMINI4_MODELS, normalizeActiveGemini4Model, supportsXHighThinking, resolveEffectiveThinkingLevel, isFrontierModel };
 
 // Global Process Crash Shields to prevent transient socket drops / stream hangups from crashing Node
 const isEpipeError = (err: any) =>
@@ -74,6 +74,11 @@ process.on('uncaughtException', (err) => {
 
 function generateSessionSteps(enableCrosscheck: boolean = true, sessionMode?: SessionMode): StepOutput[] {
   const mode = sessionMode || (state && state.config ? state.config.sessionMode : undefined) || 'full';
+  const activeModel = state && state.config && state.config.model ? state.config.model : "";
+  const crosscheckModel =
+    state && state.config && state.config.crosscheckModel && state.config.crosscheckModel !== "default"
+      ? state.config.crosscheckModel
+      : activeModel;
 
   if (mode === 'slingshot') {
     return [{
@@ -82,7 +87,7 @@ function generateSessionSteps(enableCrosscheck: boolean = true, sessionMode?: Se
       status: 'idle',
       prompt: SLINGSHOT_PROMPT.text,
       temperature: SLINGSHOT_PROMPT.defaultTemp,
-      thinkingLevel: SLINGSHOT_PROMPT.defaultThinkingLevel || 'high',
+      thinkingLevel: resolveEffectiveThinkingLevel(activeModel, SLINGSHOT_PROMPT.defaultThinkingLevel || 'high'),
       isCrosscheck: false
     }];
   }
@@ -94,7 +99,7 @@ function generateSessionSteps(enableCrosscheck: boolean = true, sessionMode?: Se
       status: 'idle',
       prompt: SENTINEL_PROMPT.text,
       temperature: SENTINEL_PROMPT.defaultTemp,
-      thinkingLevel: SENTINEL_PROMPT.defaultThinkingLevel || 'high',
+      thinkingLevel: resolveEffectiveThinkingLevel(activeModel, SENTINEL_PROMPT.defaultThinkingLevel || 'high'),
       isCrosscheck: false
     }];
   }
@@ -105,7 +110,7 @@ function generateSessionSteps(enableCrosscheck: boolean = true, sessionMode?: Se
     status: 'idle',
     prompt: mp.text,
     temperature: mp.defaultTemp,
-    thinkingLevel: mp.defaultThinkingLevel || 'high',
+    thinkingLevel: resolveEffectiveThinkingLevel(activeModel, mp.defaultThinkingLevel || 'high'),
     isCrosscheck: false
   }));
 
@@ -116,7 +121,7 @@ function generateSessionSteps(enableCrosscheck: boolean = true, sessionMode?: Se
       status: 'idle',
       prompt: CROSSCHECK_PROMPT.text,
       temperature: CROSSCHECK_PROMPT.defaultTemp,
-      thinkingLevel: CROSSCHECK_PROMPT.defaultThinkingLevel || 'high',
+      thinkingLevel: resolveEffectiveThinkingLevel(crosscheckModel, CROSSCHECK_PROMPT.defaultThinkingLevel || 'high'),
       isCrosscheck: true
     });
   }
@@ -1184,7 +1189,10 @@ function isTransientError(err: any): boolean {
 
 async function generateContentWithRetry(ai: any, params: any, maxRetries = 6, initialDelay = 2000, useStreaming = true) {
   let attempt = 0;
-  let currentParams = { ...params };
+  let currentParams = {
+    ...params,
+    model: normalizeActiveGemini4Model(params.model)
+  };
   let activeUseStreaming = useStreaming;
   const fallbackInfo: { originalModel: string; fallbackModel: string; reason: string } | undefined = undefined;
 
@@ -1195,6 +1203,13 @@ async function generateContentWithRetry(ai: any, params: any, maxRetries = 6, in
         currentParams.model,
         currentParams.config?.thinkingConfig?.thinkingLevel || "high"
       );
+      const explicitMaxTokens = currentParams.config?.maxOutputTokens;
+      const effectiveMaxOutputTokens =
+        explicitMaxTokens !== undefined
+          ? explicitMaxTokens
+          : isFrontierModel(String(currentParams.model || ""))
+            ? 65536
+            : undefined;
 
       if (activeUseStreaming && typeof ai.models?.generateContentStream === 'function') {
         // Thought Frame Keep-Alive: enable includeThoughts in thinkingConfig
@@ -1204,6 +1219,7 @@ async function generateContentWithRetry(ai: any, params: any, maxRetries = 6, in
           ...currentParams,
           config: {
             ...currentParams.config,
+            ...(effectiveMaxOutputTokens !== undefined ? { maxOutputTokens: effectiveMaxOutputTokens } : {}),
             thinkingConfig: {
               ...(currentParams.config?.thinkingConfig || {}),
               thinkingLevel: currentThinkingLevel,
@@ -1251,6 +1267,7 @@ async function generateContentWithRetry(ai: any, params: any, maxRetries = 6, in
           text: fullText,
           usageMetadata,
           effectiveModel: currentParams.model,
+          effectiveThinkingLevel: currentThinkingLevel,
           fallbackInfo,
           finishReason: lastFinishReason,
           promptFeedback: lastPromptFeedback
@@ -1262,6 +1279,7 @@ async function generateContentWithRetry(ai: any, params: any, maxRetries = 6, in
           ...currentParams,
           config: {
             ...currentParams.config,
+            ...(effectiveMaxOutputTokens !== undefined ? { maxOutputTokens: effectiveMaxOutputTokens } : {}),
             thinkingConfig: {
               ...(currentParams.config?.thinkingConfig || {}),
               thinkingLevel: currentThinkingLevel
@@ -1274,6 +1292,7 @@ async function generateContentWithRetry(ai: any, params: any, maxRetries = 6, in
           text: nonStreamRes.text,
           usageMetadata: nonStreamRes.usageMetadata,
           effectiveModel: currentParams.model,
+          effectiveThinkingLevel: currentThinkingLevel,
           fallbackInfo,
           finishReason: nonStreamRes.candidates?.[0]?.finishReason
         };
@@ -1435,12 +1454,13 @@ async function runStepProcessor(startingIdx: number, allowUncachedFallback = fal
 
       const isCrosscheck = step.isCrosscheck || i >= MASTER_PROMPTS.length;
       
-      modelToUse = state.config.model;
+      modelToUse = normalizeActiveGemini4Model(state.config.model);
       if (isCrosscheck && state.config?.crosscheckModel && state.config.crosscheckModel !== "default") {
-        modelToUse = state.config.crosscheckModel;
+        modelToUse = normalizeActiveGemini4Model(state.config.crosscheckModel);
       }
-      const thinkingLevel = resolveEffectiveThinkingLevel(modelToUse, step.thinkingLevel || "high");
-      console.log(`[Executing Analyst Engine] Step ${i + 1}/${state.steps.length}: ${step.title} | Model: ${modelToUse} | Thinking: ${thinkingLevel} | Tier: ${state.config?.serviceTier || 'flex'}`);
+      let effectiveExecutedThinking = resolveEffectiveThinkingLevel(modelToUse, step.thinkingLevel || "high");
+      step.thinkingLevel = effectiveExecutedThinking;
+      console.log(`[Executing Analyst Engine] Step ${i + 1}/${state.steps.length}: ${step.title} | Model: ${modelToUse} | Thinking: ${effectiveExecutedThinking} | Tier: ${state.config?.serviceTier || 'flex'}`);
 
       let responseText = "";
       let promptTokens = 0;
@@ -1499,7 +1519,7 @@ async function runStepProcessor(startingIdx: number, allowUncachedFallback = fal
           contents: contents,
           config: {
             thinkingConfig: {
-              thinkingLevel: thinkingLevel
+              thinkingLevel: effectiveExecutedThinking
             },
             systemInstruction: VALUE_INVESTING_SYSTEM_INSTRUCTION,
             serviceTier: state.config?.serviceTier || "flex",
@@ -1513,6 +1533,9 @@ async function runStepProcessor(startingIdx: number, allowUncachedFallback = fal
         responseText = response.text;
         if (response.effectiveModel) {
           modelToUse = response.effectiveModel;
+        }
+        if ((response as any).effectiveThinkingLevel) {
+          effectiveExecutedThinking = (response as any).effectiveThinkingLevel;
         }
         if (response.fallbackInfo) {
           step.fallback = response.fallbackInfo;
@@ -1543,6 +1566,7 @@ async function runStepProcessor(startingIdx: number, allowUncachedFallback = fal
       step.status = 'completed';
       step.response = responseText;
       step.model = modelToUse;
+      step.thinkingLevel = effectiveExecutedThinking;
       if (isCrosscheck) {
         state.crosscheckVerdict = parseCrosscheckVerdict(responseText);
         console.log(`[Crosscheck Verdict] Passed: ${state.crosscheckVerdict.gatesPassed}/${state.crosscheckVerdict.totalGates}, Breach: ${state.crosscheckVerdict.hasBreach}`);
@@ -1794,12 +1818,7 @@ app.post("/api/session/restore", (req: Request, res: Response) => {
 
 // list dynamic models
 app.get("/api/session/models", async (req: Request, res: Response) => {
-  const FALLBACK_MODELS = [
-    { name: "models/gemini-4-carbon", displayName: "Gemini 4 Carbon (Frontier Flagship Reasoning)" },
-    { name: "models/gemini-4-argon", displayName: "Gemini 4 Argon (Frontier Deep Reasoning)" },
-    { name: "models/gemini-4-neon", displayName: "Gemini 4 Neon (High-Precision Fast Frontier)" },
-    { name: "models/gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen (High-Throughput Frontier)" }
-  ];
+  const FALLBACK_MODELS = [...CURATED_GEMINI4_MODELS];
 
   try {
     const ai = getGeminiClient(getApiHeaderKey(req));
@@ -1828,9 +1847,6 @@ app.get("/api/session/models", async (req: Request, res: Response) => {
       if (lower.includes("carbon")) {
         tier = 4;
         if (version < 4.0) version = 4.0;
-      } else if (lower.includes("argon")) {
-        tier = 3;
-        if (version < 4.0) version = 4.0;
       } else if (lower.includes("neon")) {
         tier = 2;
         if (version < 4.0) version = 4.0;
@@ -1845,18 +1861,19 @@ app.get("/api/session/models", async (req: Request, res: Response) => {
       return { version, tier };
     };
 
-    // Filter, validate and clean up models (Gemini 4+ frontier roster only)
+    // Filter, validate and clean up models (Gemini 4+ active frontier roster only)
     const filtered = rawModels
       .filter((m: any) => {
         const id = m.name || m.id || "";
         const idLower = id.toLowerCase();
         const displayLower = (m.displayName || "").toLowerCase();
         
-        // Enforce Gemini 4+ generation only (excludes deprecated 2.5 / 3.x models)
+        // Enforce Gemini 4+ generation only (excludes deprecated 2.5 / 3.x models & deprecated gemini-4-argon)
         if (!idLower.includes("gemini")) return false;
         const vMatch = idLower.match(/gemini-(\d+)/);
         const majorVersion = vMatch ? parseInt(vMatch[1], 10) : 0;
         if (majorVersion < 4) return false;
+        if (idLower.includes("argon")) return false;
 
         // Exclude embedded/nano/vision/audio special modalities
         if (idLower.includes("nano") || displayLower.includes("nano")) return false;
@@ -1901,7 +1918,7 @@ app.get("/api/session/models", async (req: Request, res: Response) => {
         };
       });
 
-    // Sort newer key versions first, then tier (carbon > argon > neon > hydrogen)
+    // Sort newer key versions first, then tier (carbon > neon > hydrogen)
     filtered.sort((a: any, b: any) => {
       const wA = getModelWeight(a.name);
       const wB = getModelWeight(b.name);
@@ -2050,7 +2067,7 @@ app.post("/api/session/init", (req: Request, res: Response) => {
     dispatchNotification(notificationConfig, {
       event: "model_selection_required",
       title: `Action Required: Model Selection (${cleanReqTicker})`,
-      message: `Session initialization for ${cleanReqTicker} blocked: No explicit model was specified.\n\nPlease select an explicit Gemini 4 model (e.g., models/gemini-4-carbon, models/gemini-4-argon, models/gemini-4-neon, models/gemini-4-hydrogen).`
+      message: `Session initialization for ${cleanReqTicker} blocked: No explicit model was specified.\n\nPlease select an explicit Gemini 4 model (e.g., models/gemini-4-carbon, models/gemini-4-neon, models/gemini-4-hydrogen).`
     }).catch(err => console.warn("[Telegram Alert Error]", err));
     return res.status(400).json({
       error: "Explicit model selection is required. Hardcoded model fallbacks are disabled."
@@ -2074,17 +2091,22 @@ app.post("/api/session/init", (req: Request, res: Response) => {
   const defaultTier: 'standard' | 'flex' = (process.env.SERVICE_TIER === 'flex' || process.env.SERVICE_TIER === 'standard') ? process.env.SERVICE_TIER : 'flex';
   const parsedServiceTier: 'standard' | 'flex' = (serviceTier === 'standard' || serviceTier === 'flex') ? serviceTier : defaultTier;
   const parsedSessionMode: SessionMode = (sessionMode === 'slingshot' || sessionMode === 'sentinel' || sessionMode === 'full') ? sessionMode : 'full';
+  const normalizedMainModel = normalizeActiveGemini4Model(String(model).trim());
+  const normalizedCrosscheck =
+    crosscheckModel && crosscheckModel !== "default"
+      ? normalizeActiveGemini4Model(String(crosscheckModel).trim())
+      : "default";
 
   state.config = {
     ticker: newTicker,
     period: String(period),
     price: String(price),
-    model: String(model).trim(),
+    model: normalizedMainModel,
     executionMode: Number(executionMode) as ExecutionMode,
     portfolio: portfolio as PortfolioContext,
     notes: notes || "",
     enableCrosscheck: enableCrosscheck !== false,
-    crosscheckModel: crosscheckModel || "default",
+    crosscheckModel: normalizedCrosscheck,
     pipelineMode: parsedPipelineMode,
     serviceTier: parsedServiceTier,
     lastEarningsDate: lastEarningsDate || null,
@@ -3289,15 +3311,15 @@ app.post("/api/batch/start", (req: Request, res: Response) => {
   }
 
   const { model } = req.body || {};
-  const explicitModel = typeof model === "string" && model.trim() ? model.trim() : undefined;
-  const effectiveModel = explicitModel || state.config?.model;
+  const explicitModel = typeof model === "string" && model.trim() ? normalizeActiveGemini4Model(model.trim()) : undefined;
+  const effectiveModel = explicitModel || (state.config?.model ? normalizeActiveGemini4Model(state.config.model) : undefined);
   const allItemsHaveModel = batchManager.state.items.length > 0 && batchManager.state.items.every(i => Boolean(i.model && i.model.trim()));
   if (!effectiveModel && !allItemsHaveModel) {
     const stagedTickers = batchManager.state.items.map(i => i.ticker).join(", ") || "Batch Queue";
     dispatchNotification(notificationConfig, {
       event: 'model_selection_required',
       title: 'Action Required: Model Selection',
-      message: `Batch is staged for ${stagedTickers}, but no model was specified.\n\nPlease reply in Antigravity chat with the Gemini 4 model to run (e.g. models/gemini-4-carbon, models/gemini-4-argon, models/gemini-4-neon, models/gemini-4-hydrogen).`
+      message: `Batch is staged for ${stagedTickers}, but no model was specified.\n\nPlease reply in Antigravity chat with the Gemini 4 model to run (e.g. models/gemini-4-carbon, models/gemini-4-neon, models/gemini-4-hydrogen).`
     }).catch(err => console.warn("[Telegram Alert Error]", err));
 
     return res.status(400).json({
@@ -3310,14 +3332,14 @@ app.post("/api/batch/start", (req: Request, res: Response) => {
     return res.status(400).json({ error: "Batch queue is empty." });
   }
 
-  // Assign the explicitly chosen model to items lacking an individual override
-  if (effectiveModel) {
-    batchManager.state.items.forEach(item => {
-      if (!item.model) {
-        item.model = effectiveModel;
-      }
-    });
-  }
+  // Assign the explicitly chosen model to items lacking an individual override (and normalize deprecated Argon -> Carbon)
+  batchManager.state.items.forEach(item => {
+    if (item.model) {
+      item.model = normalizeActiveGemini4Model(item.model);
+    } else if (effectiveModel) {
+      item.model = effectiveModel;
+    }
+  });
 
   const resolvedBatchModel = effectiveModel || batchManager.state.items[0].model!;
   if (!state.config) {
@@ -3739,10 +3761,11 @@ app.post("/api/session/step/run", (req: Request, res: Response) => {
     dispatchNotification(notificationConfig, {
       event: "model_selection_required",
       title: `Action Required: Model Selection (${state.config.ticker || "Session"})`,
-      message: `Execution blocked for ${state.config.ticker || "session"}: No explicit model was selected.\n\nPlease select an explicit Gemini 4 model (e.g., models/gemini-4-carbon, models/gemini-4-argon, models/gemini-4-neon, models/gemini-4-hydrogen).`
+      message: `Execution blocked for ${state.config.ticker || "session"}: No explicit model was selected.\n\nPlease select an explicit Gemini 4 model (e.g., models/gemini-4-carbon, models/gemini-4-neon, models/gemini-4-hydrogen).`
     }).catch(err => console.warn("[Telegram Alert Error]", err));
     return res.status(400).json({ error: "Execution blocked: Explicit model selection required. No model specified." });
   }
+  state.config.model = normalizeActiveGemini4Model(state.config.model);
 
   const { overrideIntegrityCheck, overrideMissingFiles, overrideSubstanceFiles, allowUncachedFallback } = req.body || {};
   if (!overrideIntegrityCheck) {
@@ -3968,7 +3991,11 @@ app.post("/api/session/step/temp", (req: Request, res: Response) => {
   const idx = Number(index);
   if (state.steps[idx]) {
     if (thinkingLevel !== undefined) {
-      state.steps[idx].thinkingLevel = thinkingLevel;
+      const stepModel =
+        state.steps[idx].isCrosscheck && state.config?.crosscheckModel && state.config.crosscheckModel !== "default"
+          ? state.config.crosscheckModel
+          : (state.config?.model || "");
+      state.steps[idx].thinkingLevel = resolveEffectiveThinkingLevel(stepModel, thinkingLevel);
     }
     res.json({ success: true, step: state.steps[idx] });
   } else {
@@ -3981,7 +4008,11 @@ app.post("/api/session/step/thinking-level", (req: Request, res: Response) => {
   const idx = Number(index);
   if (state.steps[idx]) {
     if (thinkingLevel !== undefined) {
-      state.steps[idx].thinkingLevel = thinkingLevel;
+      const stepModel =
+        state.steps[idx].isCrosscheck && state.config?.crosscheckModel && state.config.crosscheckModel !== "default"
+          ? state.config.crosscheckModel
+          : (state.config?.model || "");
+      state.steps[idx].thinkingLevel = resolveEffectiveThinkingLevel(stepModel, thinkingLevel);
     }
     res.json({ success: true, step: state.steps[idx] });
   } else {
@@ -6562,7 +6593,7 @@ ${rawText}
       config: {
         systemInstruction: "You are a precise financial document cleaner. Your job is to trim disclaimers, operator prompts/dial-in logistics, and safe harbor text from earnings transcripts, while preserving all actual executive remarks and analyst Q&As with absolute technical fidelity and no loss of numeric details.",
         thinkingConfig: {
-          thinkingLevel: "low"
+          thinkingLevel: "high"
         }
       }
     });

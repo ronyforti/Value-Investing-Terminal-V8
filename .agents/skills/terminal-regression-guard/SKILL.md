@@ -138,7 +138,7 @@ Every code change must pass all four verification gates before being declared co
 - **Live Server Background Process & RAM Invalidation Mandate:** `npm run dev` (`tsx server.ts`) does not automatically hot-reload backend Express routes or module imports when files are modified on disk. Whenever diagnosing runtime server errors or delivering backend patches, inspect whether a running Node.js / `tsx` background process is holding stale code in RAM on port 3000 (`Get-NetTCPConnection -LocalPort 3000`). If a stale process exists, terminate it (`Stop-Process`) and verify the patch against the restarted live server to guarantee browser requests execute updated code.
 - **Defensive Route Parameter & Payload Propagation:** Route handlers accepting optional query or body parameters (e.g. `period`, `ticker`, `fmpApiKey`) must provide safe default fallbacks and pass them explicitly down the call graph. Never invoke guard functions or data scrapers with unvalidated, missing parameters that can trigger runtime `TypeError: undefined` crashes.
 - **Export Endpoint Parity:** Verify that both `/api/session/export` (Obsidian Markdown) and `/api/session/export-html` (Standalone HTML) dynamically reflect interim earnings release tags (`_Earnings_Release`) and frontmatter banners.
-- **Strict Model Retention:** Verify that curated Gemini 4 payloads (`gemini-4-carbon`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-hydrogen`) never downgrade in-flight to legacy models during cluster saturation, routing transient delays to the 45-minute Auto-Resume cooldown queue.
+- **Strict Model Retention:** Verify that curated Gemini 4 payloads (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`) never downgrade in-flight to legacy models during cluster saturation, routing transient delays to the 45-minute Auto-Resume cooldown queue (with legacy `gemini-4-argon` automatically redirected to `gemini-4-carbon`).
 
 ---
 
@@ -212,7 +212,7 @@ In strict compliance with the **Core Terminal Directive** in [`GEMINI.md`](file:
 
 ## 6. Phase 5: Gemini 4 Curated Roster & Long-Context Model Protocol
 
-When running curated Gemini 4 models (`models/gemini-4-carbon`, `models/gemini-4-argon`, `models/gemini-4-neon`, `models/gemini-4-hydrogen`) across heavy 150k+ token SEC filing contexts:
+When running curated Gemini 4 models (`models/gemini-4-carbon`, `models/gemini-4-neon`, `models/gemini-4-hydrogen`) across heavy 150k+ token SEC filing contexts:
 
 ### 6.1 HTTP/2 Streaming Heartbeat Keep-Alive
 - **The Undici 300s Timeout Trap:** Node.js native `fetch` / Undici enforces a strict 300-second (5-minute) HTTP/2 idle stream socket timeout (`UND_ERR_INFO: stream timeout after 300000`).

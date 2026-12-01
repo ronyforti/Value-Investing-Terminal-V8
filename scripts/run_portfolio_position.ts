@@ -744,13 +744,14 @@ function requireCliModel(targetArg: string): string {
         execFileSync("python3", [
           alertScript,
           "--title", `Action Required: Portfolio Model Selection (${targetArg})`,
-          "--message", `run_portfolio_position.ts requires --model=<gemini-4-carbon|gemini-4-argon|gemini-4-neon|gemini-4-hydrogen>.`
+          "--message", `run_portfolio_position.ts requires --model=<gemini-4-carbon|gemini-4-neon|gemini-4-hydrogen>.`
         ], { stdio: "ignore" });
       } catch {}
     }
     throw new Error("Execution blocked: Explicit model selection required (--model=<model>). No model specified.");
   }
-  return raw.startsWith("models/") ? raw : `models/${raw}`;
+  const normalized = raw.toLowerCase().includes("gemini-4-argon") ? "models/gemini-4-carbon" : raw;
+  return normalized.startsWith("models/") ? normalized : `models/${normalized}`;
 }
 
 async function main() {

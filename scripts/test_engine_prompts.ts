@@ -574,9 +574,10 @@ if (!slingshotValid || !sentinelValid || !zeroPythonInPrompts) {
   process.exit(1);
 }
 
-// 15. Verify Gemini 4 Model Currency, Explicit Model Governance & Thinking Floor (Gate 15)
-console.log("\n--- Gate 15: Gemini 4 Model Currency, Explicit Selection & Thinking Floor ---");
+// 15. Verify Gemini 4 Model Currency, Explicit Model Governance & Universal High Thinking Floor (Gate 15)
+console.log("\n--- Gate 15: Gemini 4 Model Currency, Explicit Selection & Universal High Thinking Floor ---");
 import {
+  normalizeActiveGemini4Model,
   supportsXHighThinking,
   resolveEffectiveThinkingLevel,
   isFrontierModel,
@@ -584,11 +585,16 @@ import {
 } from "../src/utils/modelGovernance.js";
 
 const rosterValid =
-  CURATED_GEMINI4_MODELS.length === 4 &&
-  CURATED_GEMINI4_MODELS.some(m => m.name === "models/gemini-4-carbon") &&
-  CURATED_GEMINI4_MODELS.some(m => m.name === "models/gemini-4-argon") &&
+  CURATED_GEMINI4_MODELS.length === 3 &&
+  CURATED_GEMINI4_MODELS[0].name === "models/gemini-4-carbon" &&
   CURATED_GEMINI4_MODELS.some(m => m.name === "models/gemini-4-neon") &&
-  CURATED_GEMINI4_MODELS.some(m => m.name === "models/gemini-4-hydrogen");
+  CURATED_GEMINI4_MODELS.some(m => m.name === "models/gemini-4-hydrogen") &&
+  !CURATED_GEMINI4_MODELS.some(m => m.name.includes("argon"));
+
+const argonRedirectValid =
+  normalizeActiveGemini4Model("models/gemini-4-argon") === "models/gemini-4-carbon" &&
+  normalizeActiveGemini4Model("gemini-4-argon") === "gemini-4-carbon" &&
+  normalizeActiveGemini4Model("models/gemini-4-carbon") === "models/gemini-4-carbon";
 
 const clampingValid =
   supportsXHighThinking("models/gemini-4-neon") === true &&
@@ -596,11 +602,20 @@ const clampingValid =
   supportsXHighThinking("models/gemini-4-carbon") === false &&
   supportsXHighThinking("models/gemini-4-argon") === false &&
   resolveEffectiveThinkingLevel("models/gemini-4-carbon", "xhigh") === "high" &&
+  resolveEffectiveThinkingLevel("models/gemini-4-carbon", "high") === "high" &&
   resolveEffectiveThinkingLevel("models/gemini-4-argon", "xhigh") === "high" &&
   resolveEffectiveThinkingLevel("models/gemini-4-neon", "xhigh") === "xhigh" &&
   resolveEffectiveThinkingLevel("models/gemini-4-hydrogen", "xhigh") === "xhigh" &&
   isFrontierModel("models/gemini-4-carbon") === true &&
+  isFrontierModel("models/gemini-4-neon") === true &&
   isFrontierModel("models/gemini-4-hydrogen") === true;
+
+// Verify Carbon runs EVERY prompt in Mode 1, Mode 2 (Parts 1-12), and Mode 3 at "high"
+const carbonUniversalHighValid =
+  MASTER_PROMPTS.every(p => resolveEffectiveThinkingLevel("models/gemini-4-carbon", p.defaultThinkingLevel) === "high") &&
+  resolveEffectiveThinkingLevel("models/gemini-4-carbon", CROSSCHECK_PROMPT.defaultThinkingLevel) === "high" &&
+  resolveEffectiveThinkingLevel("models/gemini-4-carbon", SLINGSHOT_PROMPT.defaultThinkingLevel) === "high" &&
+  resolveEffectiveThinkingLevel("models/gemini-4-carbon", SENTINEL_PROMPT.defaultThinkingLevel) === "high";
 
 const xhighParts = new Set([1, 3, 6, 7, 11]);
 const highParts = new Set([2, 4, 5, 8, 9, 10]);
@@ -615,6 +630,17 @@ const selectiveThinkingValid =
   CROSSCHECK_PROMPT.defaultThinkingLevel === "xhigh" &&
   SLINGSHOT_PROMPT.defaultThinkingLevel === "xhigh" &&
   SENTINEL_PROMPT.defaultThinkingLevel === "xhigh";
+
+// Verify transcript optimizer & all substantive server.ts calls use thinkingLevel: "high" (low strictly confined to maxOutputTokens: 1 pings)
+const transcriptIdx = serverCode.indexOf("async function optimizeTranscriptForTokens");
+const transcriptEndIdx = transcriptIdx >= 0 ? serverCode.indexOf("let cachedStockAnalysisCookie", transcriptIdx) : -1;
+const transcriptSlice =
+  transcriptIdx >= 0
+    ? serverCode.slice(transcriptIdx, transcriptEndIdx > transcriptIdx ? transcriptEndIdx : transcriptIdx + 3600)
+    : "";
+const transcriptHighThinkingValid =
+  transcriptSlice.includes('thinkingLevel: "high"') &&
+  !transcriptSlice.includes('thinkingLevel: "low"');
 
 // Scan active runtime source files for stale 2.5/3.x models, medium retries, or silent valuation model fallbacks
 const collectActiveFiles = (dir: string): string[] => {
@@ -665,17 +691,23 @@ const initExplicitCheckPassed =
 
 const gate15Passed =
   rosterValid &&
+  argonRedirectValid &&
   clampingValid &&
+  carbonUniversalHighValid &&
   selectiveThinkingValid &&
+  transcriptHighThinkingValid &&
   legacyHits.length === 0 &&
   mediumHits.length === 0 &&
   silentFallbackHits.length === 0 &&
   switchFallbackHits.length === 0 &&
   initExplicitCheckPassed;
 
-console.log(`Curated Gemini 4 Roster (Carbon/Argon/Neon/Hydrogen): ${rosterValid ? "PASS" : "FAIL"}`);
-console.log(`X-High Capability Clamping (Carbon/Argon -> high, Neon/Hydrogen -> xhigh): ${clampingValid ? "PASS" : "FAIL"}`);
+console.log(`Active Gemini 4 Roster (Carbon/Neon/Hydrogen; Argon retired): ${rosterValid ? "PASS" : "FAIL"}`);
+console.log(`Deprecated Argon -> Carbon Redirect Guard: ${argonRedirectValid ? "PASS" : "FAIL"}`);
+console.log(`X-High Capability Clamping (Carbon -> high, Neon/Hydrogen -> xhigh): ${clampingValid ? "PASS" : "FAIL"}`);
+console.log(`Carbon Universal High Thinking Across All Modes (Modes 1, 2 Parts 1-12, Mode 3): ${carbonUniversalHighValid ? "PASS" : "FAIL"}`);
 console.log(`Selective X-High Prompt Tiering (Parts 1,3,6,7,11,12,Slingshot,Sentinel = xhigh; others = high): ${selectiveThinkingValid ? "PASS" : "FAIL"}`);
+console.log(`Substantive Pre-Flight & Transcript Cleaner High Thinking Enforced: ${transcriptHighThinkingValid ? "PASS" : "FAIL"}`);
 console.log(`Zero Outdated Gemini 2.5/3.x Model Strings in Active Code: ${legacyHits.length === 0 ? "PASS" : `FAIL (${legacyHits.join(", ")})`}`);
 console.log(`Zero Medium Thinking Floor Violations: ${mediumHits.length === 0 ? "PASS" : `FAIL (${mediumHits.join(", ")})`}`);
 console.log(`Zero Silent Execution Fallbacks & Zero 404/403 Switch Blocks: ${(silentFallbackHits.length === 0 && switchFallbackHits.length === 0) ? "PASS" : `FAIL (${[...silentFallbackHits, ...switchFallbackHits].join(", ")})`}`);

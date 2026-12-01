@@ -150,13 +150,14 @@ function requireCliModel(): string {
         execFileSync("python3", [
           alertScript,
           "--title", "Action Required: Batch Orchestrator Model Selection",
-          "--message", "terminal_batch_orchestrator.ts requires --model=<gemini-4-carbon|gemini-4-argon|gemini-4-neon|gemini-4-hydrogen>."
+          "--message", "terminal_batch_orchestrator.ts requires --model=<gemini-4-carbon|gemini-4-neon|gemini-4-hydrogen>."
         ], { stdio: "ignore" });
       } catch {}
     }
     throw new Error("Execution blocked: Explicit model selection required (--model=<model>). No model specified.");
   }
-  return raw.startsWith("models/") ? raw : `models/${raw}`;
+  const normalized = raw.toLowerCase().includes("gemini-4-argon") ? "models/gemini-4-carbon" : raw;
+  return normalized.startsWith("models/") ? normalized : `models/${normalized}`;
 }
 
 async function runCompanyOnTerminal(target: CompanyTarget, targetModel: string): Promise<any> {
