@@ -37,7 +37,8 @@ export default defineConfig(() => {
           '**/*.txt',
           '**/*.pdf',
           '**/*.csv',
-          '**/server*.ts'
+          '**/server*.ts',
+          '**/server/**'
         ]
       },
     },

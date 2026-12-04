@@ -562,14 +562,19 @@ const sentinelValid =
 console.log(`Slingshot Prompt Integrity (6 Pillars, Voice, Formats, ESCALATE directive): ${slingshotValid ? "PASS" : "FAIL"}`);
 console.log(`Sentinel Prompt Integrity (Monitoring, Snowstorm, 4 Isolation Gates, Zero TRIM): ${sentinelValid ? "PASS" : "FAIL"}`);
 
-// Check that server.ts does NOT inject pythonValuation into buildPromptRequest or prepareFileContextParts
+// Check that server.ts does NOT inject pythonValuation or screenerOrigin into buildPromptRequest or prepareFileContextParts
 const serverCode = fs.readFileSync(path.join(process.cwd(), "server.ts"), "utf8");
 const promptBuilderCode = serverCode.slice(serverCode.indexOf("function buildPromptRequest"), serverCode.indexOf("function prepareFileContextParts") + 600);
-const zeroPythonInPrompts = !promptBuilderCode.includes("pythonValuation") && !promptBuilderCode.includes("bolsa_multiple");
+const zeroPythonInPrompts =
+  !promptBuilderCode.includes("pythonValuation") &&
+  !promptBuilderCode.includes("bolsa_multiple") &&
+  !promptBuilderCode.includes("screenerOrigin");
+const manifestFirewallEnforced = promptBuilderCode.includes("isScreenerManifestFilename");
 
-console.log(`Hardcore Anti-Anchoring Firewall (Zero Python in Prompt Pre-Flight Context): ${zeroPythonInPrompts ? "PASS" : "FAIL"}`);
+console.log(`Hardcore Anti-Anchoring Firewall (Zero Python/Manifest in Prompt Pre-Flight Context): ${zeroPythonInPrompts ? "PASS" : "FAIL"}`);
+console.log(`Screener Manifest Gate 14 Exclusion (prepareFileContextParts filters _screener_manifest.json): ${manifestFirewallEnforced ? "PASS" : "FAIL"}`);
 
-if (!slingshotValid || !sentinelValid || !zeroPythonInPrompts) {
+if (!slingshotValid || !sentinelValid || !zeroPythonInPrompts || !manifestFirewallEnforced) {
   console.error("FAIL: Gate 14 Anti-Anchoring Firewall or Multi-Mode prompt integrity failed!");
   process.exit(1);
 }
@@ -663,6 +668,7 @@ const collectActiveFiles = (dir: string): string[] => {
 
 const activeFiles = [
   path.join(process.cwd(), "server.ts"),
+  ...collectActiveFiles(path.join(process.cwd(), "server")),
   ...collectActiveFiles(path.join(process.cwd(), "src")),
   ...collectActiveFiles(path.join(process.cwd(), "scripts"))
 ];
@@ -770,11 +776,17 @@ appendCalibrationLogEntry({
   date: "2026-11-28", ticker: "DEMO", company: "Demo Corp", period: "Q3-26",
   mode: "slingshot", model: "gemini-4-carbon", tape_price: "$100.00",
   intrinsic_value: "$142.50", epv_floor: "$98.25", margin_of_safety: "+29.82%",
-  decision: "INVEST", lynch_profile: "Fast Grower", holds_position: "false"
+  decision: "INVEST", lynch_profile: "Fast Grower", holds_position: "false",
+  stream1_iv: "$138.00", stream1_epv: "$96.00", stream1_bolsa_mult: "0.62x",
+  stream1_g_bolsa_pct: "14.2%", divergence_pct: "+3.26%", screener_lenses: "Compounder|DeepValue"
 }, tmpLogPath);
 const calRead = readCalibrationLog(tmpLogPath);
 fs.unlinkSync(tmpLogPath);
-const calibrationLogValid = calRead.entries.length === 1 && calRead.entries[0].intrinsic_value === "$142.50";
+const calibrationLogValid =
+  calRead.entries.length === 1 &&
+  calRead.entries[0].intrinsic_value === "$142.50" &&
+  calRead.entries[0].stream1_iv === "$138.00" &&
+  calRead.entries[0].screener_lenses === "Compounder|DeepValue";
 
 const cashConvHarmonized =
   step1.text.includes(">= 85%") &&
@@ -789,7 +801,7 @@ const mode2VoiceCalibrated =
   SENTINEL_PROMPT.text.includes("One primary verb per sentence");
 
 console.log(`Structured TERMINAL_METRICS_JSON Parse & Render Strip: ${structuredMetricsValid ? "PASS" : "FAIL"}`);
-console.log(`Append-Only Decision Calibration Log CSV & Deduplication: ${calibrationLogValid ? "PASS" : "FAIL"}`);
+console.log(`Append-Only Decision Calibration Log CSV (19-Col Enriched) & Deduplication: ${calibrationLogValid ? "PASS" : "FAIL"}`);
 console.log(`3-Tier Cash Conversion Harmonized (>=85% PASS / 80-85% FLAG / <80% BREACH): ${cashConvHarmonized ? "PASS" : "FAIL"}`);
 console.log(`Mode 2 ASD-STE100 Calibrated (Mode 1/3 Strict 15-20w Preserved): ${mode2VoiceCalibrated ? "PASS" : "FAIL"}`);
 
@@ -798,6 +810,71 @@ if (!structuredMetricsValid || !calibrationLogValid || !cashConvHarmonized || !m
   process.exit(1);
 }
 
-console.log("\n=== ALL 17 VERIFICATION GATES PASSED PERFECTLY ===");
+// 18. Verify Structured-First Bridge Extraction, Legacy 13-Col CSV Compat, Dead Script Retirement & Kernel SHA-256 Parity (Gate 18)
+console.log("\n--- Gate 18: Structured-First Valuation Bridge, Legacy CSV Compat, Dead Script Retirement & Kernel Parity ---");
+import { execFileSync } from "child_process";
+import { extractStream2Metrics } from "../src/services/valuationBridge.js";
+
+// 18a. Structured footer takes priority over misleading table/prose numbers
+const misleadingStep = `
+| Decision Parameter | Audited Portfolio Verdict |
+| :--- | :--- |
+| Synthesized Intrinsic Value | $999.00 |
+| Zero-Growth EPV Floor | $888.00 |
+<!-- TERMINAL_METRICS_JSON: {"intrinsic_value": 155.25, "epv_floor": 102.5, "margin_of_safety": "+24.10%", "decision": "INVEST"} -->
+`;
+const bridgeExtracted = extractStream2Metrics(misleadingStep);
+const structuredBridgeValid =
+  bridgeExtracted.source === "structured_json" &&
+  bridgeExtracted.iv === 155.25 &&
+  bridgeExtracted.epv === 102.5 &&
+  bridgeExtracted.verdict === "INVEST";
+
+// 18b. Legacy 13-column calibration CSV parses cleanly with empty trailing optional fields
+const legacyTmpPath = path.join(os.tmpdir(), `v8_cal_legacy_${Date.now()}.csv`);
+fs.writeFileSync(
+  legacyTmpPath,
+  [
+    "date,ticker,company,period,mode,model,tape_price,intrinsic_value,epv_floor,margin_of_safety,decision,lynch_profile,holds_position",
+    "2026-10-01,OLDCO,Old Co,Q2-26,full,gemini-4-carbon,$50.00,$75.00,$48.00,+33.33%,INVEST,Stalwart,false"
+  ].join("\n") + "\n",
+  "utf8"
+);
+const legacyRead = readCalibrationLog(legacyTmpPath);
+fs.unlinkSync(legacyTmpPath);
+const legacyCsvCompatValid =
+  legacyRead.entries.length === 1 &&
+  legacyRead.entries[0].ticker === "OLDCO" &&
+  legacyRead.entries[0].intrinsic_value === "$75.00" &&
+  (legacyRead.entries[0].stream1_iv || "") === "";
+
+// 18c. Retired dead legacy scripts stay deleted
+const deadScripts = [
+  "scripts/enhanced_dcf_screener.py",
+  "scripts/franchise_discovery_screener.py",
+  "scripts/gemma_moat_triage.py"
+];
+const deadScriptsRemoved = deadScripts.every(rel => !fs.existsSync(path.join(process.cwd(), rel)));
+
+// 18d. Shared Valuation Kernel SHA-256 Parity & Hygiene Gate
+let kernelSyncPassed = false;
+try {
+  execFileSync("python3", [path.join(process.cwd(), "scripts", "check_kernel_sync.py")], { stdio: "pipe" });
+  kernelSyncPassed = true;
+} catch (err) {
+  kernelSyncPassed = false;
+}
+
+console.log(`ValuationBridge Structured-First Priority (TERMINAL_METRICS_JSON > Regex): ${structuredBridgeValid ? "PASS" : "FAIL"}`);
+console.log(`Calibration Log Legacy 13-Column CSV Backward Compatibility: ${legacyCsvCompatValid ? "PASS" : "FAIL"}`);
+console.log(`Retired Unused Legacy Scripts Permanently Removed: ${deadScriptsRemoved ? "PASS" : "FAIL"}`);
+console.log(`Shared Valuation Kernel SHA-256 Parity & Hygiene (check_kernel_sync.py): ${kernelSyncPassed ? "PASS" : "FAIL"}`);
+
+if (!structuredBridgeValid || !legacyCsvCompatValid || !deadScriptsRemoved || !kernelSyncPassed) {
+  console.error("FAIL: Gate 18 verification failed!");
+  process.exit(1);
+}
+
+console.log("\n=== ALL 18 VERIFICATION GATES PASSED PERFECTLY ===");
 
 

@@ -33,7 +33,6 @@ import { auditFinancialCsv, harmonizeFinancialCsv } from "./src/currencyGuard.js
 import { auditDocumentIntegrity, auditFileIntegrity, auditFilesSubstance, checkFileSubstance, detectFinancialStatements, parsePeriodString, isSequentialQuarterAhead, formatNormalizedPeriod, isInterimEarningsRelease, detectAuditCategory, runAudit as runAuditCore } from "./src/documentGuard.js";
 import { batchManager } from "./src/batchManager.js";
 import { sendNtfyNotification, sendEmailNotification, sendTelegramNotification, detectTelegramChatId, dispatchNotification } from "./src/services/notificationService.js";
-import { extractStructuredMetricsBlock, appendCalibrationLogEntry, readCalibrationLog } from "./src/utils/calibrationLog.js";
 import { extractSurgicalProxy, scanTranscriptForTargetMentions, extract10KCompetitionSection } from "./src/services/competitorParser.js";
 import { harvestCompetitorRadar, verifyAndResolvePeerWithFmp, CandidatePeerInput } from "./src/services/competitorHarvester.js";
 import { CompetitorRadarDossier, IndustryArchetype, BatchQueueItem, BatchQueueState, NotificationConfig, NotificationPayload } from "./src/types.js";
@@ -44,6 +43,10 @@ import { probeFlexTierAvailability, getFlexWatcherState, startFlexWatcher, cance
 import { runPythonValuation, synthesizeDoubleBlindSection } from "./src/services/valuationBridge.js";
 import { locatePriorDossier } from "./src/services/priorDossierLocator.js";
 import { CURATED_GEMINI4_MODELS, normalizeActiveGemini4Model, supportsXHighThinking, resolveEffectiveThinkingLevel, isFrontierModel } from "./src/utils/modelGovernance.js";
+import { decodeHtmlEntities, cleanSecHtmlToMarkdown, cleanTranscriptTextBlock } from "./server/ingest/secHtmlCleaner.js";
+import { loadScreenerManifestOutOfBand, isScreenerManifestFilename } from "./server/ingest/screenerManifest.js";
+import { alignMarkdownTables, extractFrontmatterWithContext } from "./server/export/frontmatterExtractor.js";
+import { createCalibrationRouter } from "./server/routes/calibrationRoutes.js";
 export { CURATED_GEMINI4_MODELS, normalizeActiveGemini4Model, supportsXHighThinking, resolveEffectiveThinkingLevel, isFrontierModel };
 
 // Global Process Crash Shields to prevent transient socket drops / stream hangups from crashing Node
@@ -854,7 +857,9 @@ ${currentStep.prompt}`;
 
 async function prepareFileContextParts(ai: any, files: FileLog[]): Promise<any[]> {
   const parts: any[] = [];
-  const expectedFiles = files.filter(f => f.id !== "compiled-obsidian-report");
+  const expectedFiles = files.filter(
+    f => f.id !== "compiled-obsidian-report" && !isScreenerManifestFilename(f.name)
+  );
 
   if (expectedFiles.length > 0) {
     const manifestLines = expectedFiles.map((f, idx) => `${idx + 1}. \`${f.name}\` (${f.auditCategory || "Source Document"})`);
@@ -2097,6 +2102,11 @@ app.post("/api/session/init", (req: Request, res: Response) => {
       ? normalizeActiveGemini4Model(String(crosscheckModel).trim())
       : "default";
 
+  const outOfBandManifest = loadScreenerManifestOutOfBand(newTicker, [
+    STAGING_DIR,
+    path.join(process.cwd(), "staging"),
+  ]);
+
   state.config = {
     ticker: newTicker,
     period: String(period),
@@ -2110,23 +2120,35 @@ app.post("/api/session/init", (req: Request, res: Response) => {
     pipelineMode: parsedPipelineMode,
     serviceTier: parsedServiceTier,
     lastEarningsDate: lastEarningsDate || null,
-    nextEarningsDate: nextEarningsDate || null,
-    daysToNextEarnings: typeof daysToNextEarnings === 'number' ? daysToNextEarnings : null,
-    isAdr: typeof isAdr === 'boolean' ? isAdr : undefined,
+    nextEarningsDate: nextEarningsDate || outOfBandManifest?.nextEarningsDate || null,
+    daysToNextEarnings: typeof daysToNextEarnings === 'number'
+      ? daysToNextEarnings
+      : (typeof outOfBandManifest?.daysToNextEarnings === 'number' ? outOfBandManifest.daysToNextEarnings : null),
+    isAdr: typeof isAdr === 'boolean' ? isAdr : outOfBandManifest?.isAdr,
     country: country || null,
     sessionMode: parsedSessionMode,
-    priorDossierPath: priorDossierPath || null
+    priorDossierPath: priorDossierPath || null,
+    marketCapUsd: outOfBandManifest?.marketCapUsdM ?? null,
+    sector: outOfBandManifest?.sector ?? null,
+    industry: outOfBandManifest?.industry ?? null,
+    screenerOrigin: outOfBandManifest?.screenerOrigin ?? null
   };
 
   const fmpKey = (typeof fmpApiKey === 'string' ? fmpApiKey.trim() : '') || process.env.FMP_API_KEY || '';
-  if (fmpKey && (!state.config.country || state.config.isAdr === undefined)) {
+  if (fmpKey && (!state.config.country || state.config.isAdr === undefined || !state.config.marketCapUsd || !state.config.industry)) {
     try {
       fetch(`https://financialmodelingprep.com/stable/profile?symbol=${newTicker}&apikey=${fmpKey}`)
         .then(res => res.ok ? res.json() : null)
         .then(pData => {
           if (Array.isArray(pData) && pData[0] && state.config && state.config.ticker === newTicker) {
-            state.config.isAdr = Boolean(pData[0].isAdr);
-            state.config.country = pData[0].country || 'US';
+            if (state.config.isAdr === undefined) state.config.isAdr = Boolean(pData[0].isAdr);
+            if (!state.config.country) state.config.country = pData[0].country || 'US';
+            if (!state.config.sector && pData[0].sector) state.config.sector = String(pData[0].sector);
+            if (!state.config.industry && pData[0].industry) state.config.industry = String(pData[0].industry);
+            const rawMcap = Number(pData[0].marketCap || pData[0].mktCap || 0);
+            if (!state.config.marketCapUsd && Number.isFinite(rawMcap) && rawMcap > 0) {
+              state.config.marketCapUsd = rawMcap > 1000000 ? rawMcap / 1e6 : rawMcap;
+            }
           }
         })
         .catch(() => {});
@@ -4198,10 +4220,6 @@ app.post("/api/session/cache/extend", async (req: Request, res: Response) => {
   res.json({ success: true, cacheKeepAlive: state.cacheKeepAlive });
 });
 
-function alignMarkdownTables(md: string): string {
-  return md;
-}
-
 function extractFrontmatter(
   text: string,
   ticker: string,
@@ -4209,250 +4227,13 @@ function extractFrontmatter(
   configPrice: string | number | undefined,
   model: string
 ): string {
-  // 1. Price
-  let price = configPrice ? String(configPrice) : null;
-  if (!price || price === 'N/A') {
-    const pm = text.match(/(?:Current Market Valuation Price|Current Stock Price|Current Market Price).*?(?:[\$\€\¥\£]|CA\$|R\$|MX\$|CHF|USD)?\s*([0-9,]+\.?[0-9]*)/i);
-    if (pm) price = pm[1];
-  }
-
-  const p11Match = text.match(/^##?\s+\[?Part\s+11:/im);
-  const p12Match = text.match(/^##?\s+\[?Part\s+12:/im);
-  const cockpitMatch = text.match(/^###?\s+\[?(?:(?:Section\s+|Pillar\s+)?1\.?\s+)?Authoritative\s+Decision\s+Verdict/im);
-  const m1Match = text.match(/^###?\s+\[?(?:(?:Pillar\s+)?6\.?\s+)?Decision-Support\s+Triage\s+Directive/im);
-  const m3Match = text.match(/^###?\s+\[?(?:(?:Part\s+)?(?:5\.?\s+)?)(?:The\s+4\s+)?Isolation\s+Gates/im);
-  let verdictText = '';
-  if (p11Match && p11Match.index !== undefined) {
-    const p11Idx = p11Match.index;
-    if (p12Match && p12Match.index !== undefined && p12Match.index > p11Idx) {
-      verdictText = text.slice(p11Idx, p12Match.index);
-    } else {
-      verdictText = text.slice(p11Idx);
-    }
-  } else if (p12Match && p12Match.index !== undefined) {
-    verdictText = text.slice(p12Match.index);
-  } else if (cockpitMatch && cockpitMatch.index !== undefined) {
-    verdictText = text.slice(cockpitMatch.index);
-  } else if (m1Match && m1Match.index !== undefined) {
-    verdictText = text.slice(m1Match.index);
-  } else if (m3Match && m3Match.index !== undefined) {
-    verdictText = text.slice(m3Match.index);
-  }
-
-  const dbMatch = verdictText.match(/^##\s+(?:Part\s+13:\s+)?Quantitative Double-Blind/im);
-  if (dbMatch && dbMatch.index !== undefined) {
-    verdictText = verdictText.slice(0, dbMatch.index);
-  }
-
-  // 2. Prioritize machine-readable <!-- TERMINAL_METRICS_JSON: {...} --> footer when present (zero-regression fallback to Table-First regexes)
-  const structuredMetrics = extractStructuredMetricsBlock(text);
-
-  // Intrinsic Value (structured footer first, then verdict block, then synthesis tables)
-  const curSymbolPattern = "(?:[\\$\\€\\¥\\£]|CA\\$|R\\$|MX\\$|CHF|USD)?\\s*";
-  const curSymbolPatternStrict = "(?:[\\$\\€\\¥\\£]|CA\\$|R\\$|MX\\$|CHF|USD)\\s*";
-  let iv: string | null = structuredMetrics?.intrinsic_value ? structuredMetrics.intrinsic_value.replace(/^\$/, '') : null;
-  const verdictIvMatch = (!iv && verdictText) ? (
-    verdictText.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
-    verdictText.match(new RegExp(`(?:^|[\\r\\n]|\\*)\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[\\\`*]{0,3}\\s*(?:[:=]|\\s+is|\\s+of)\\s*[\\\`*]{0,3}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
-    verdictText.match(new RegExp(`(?:[\\\`*]{0,3})(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n$|]{0,25}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'))
-  ) : null;
-  if (!iv && verdictIvMatch) {
-    iv = verdictIvMatch[1];
-  } else if (!iv) {
-    const synthMatch = text.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Final |Synthesized |Sovereign )*(?:Sovereign )?Intrinsic Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
-                       text.match(new RegExp(`\\*\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Final |Synthesized |Sovereign )*(?:Sovereign )?Intrinsic Value[^\\n]*?[:=][^\\n$]*?${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
-                       text.match(new RegExp(`(?:synthesized sovereign intrinsic value|synthesized intrinsic value|final intrinsic value)[^\\n$]*?${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
-    if (synthMatch) {
-      iv = synthMatch[1];
-    } else {
-      const tableMatch = text.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Final |Synthesized )?Intrinsic Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
-      if (tableMatch) {
-        iv = tableMatch[1];
-      } else {
-        const bulletMatch = text.match(new RegExp(`\\*\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Final |Synthesized )?Intrinsic Value[^\\n]*?[:=]\\s*[\\\`*]{0,3}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
-        if (bulletMatch) {
-          iv = bulletMatch[1];
-        } else {
-          const proseMatch = text.match(new RegExp(`(?:synthesized intrinsic value|final intrinsic value)[^\\n$]*?${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
-          if (proseMatch) {
-            iv = proseMatch[1];
-          } else {
-            const fallback = text.match(new RegExp(`(?:Synthesized Final Intrinsic Value Per Share|Synthesized Final Intrinsic Value|Synthesized Intrinsic Value)[^$\\d\\n]{0,40}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i')) ||
-                             text.match(new RegExp(`(?:Final Synthesized Intrinsic Value:?\\s*${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*))(?!%)`, 'i')) ||
-                             text.match(new RegExp(`(?:Intrinsic Value Per Share)[^$\\d\\n]{0,30}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
-            if (fallback) iv = fallback[1];
-          }
-        }
-      }
-    }
-  }
-
-  // 3. Margin of Safety (structured footer first, then verdict block, then synthesis tables)
-  let mos: string | null = structuredMetrics?.margin_of_safety || null;
-  if (!mos) {
-    const verdictMosMatch = verdictText ? (
-      verdictText.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[^\n|]*[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
-      verdictText.match(/(?:\|\s*)?[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety(?:\s*\(Standard\))?[^\n|%]{0,45}?(?:[:|=]\s*|\s*\|\s*)([+-]?[0-9,.]+\%)/i) ||
-      verdictText.match(/(?:Refreshed Margin of Safety|Current Margin of Safety|Standard Margin of Safety|Margin of Safety)[^%\n]{1,45}?([+-]?[0-9,.]+\%)/i)
-    ) : null;
-    const mosTableMatch = verdictMosMatch ||
-                          text.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i);
-    if (mosTableMatch) {
-      mos = mosTableMatch[1];
-    } else {
-      const mosMatch = text.match(/(?:Refreshed Standard Margin of Safety|Current Standard Margin of Safety at Market|Margin of Safety at Market|Standard Margin of Safety)[^%\r\n]*?([+-]?[0-9,.]+\%)/i) ||
-                       text.match(/Standard Margin of Safety\s*=?[^%\r\n]*?([+-]?[0-9,.]+\%)/i);
-      if (mosMatch) {
-        mos = mosMatch[1];
-        const matchIdx = mosMatch.index || 0;
-        const surrounding = text.slice(Math.max(0, matchIdx - 25), matchIdx + 65);
-        if ((surrounding.toLowerCase().includes('negative') || surrounding.toLowerCase().includes('deficit')) && !mos.startsWith('-')) {
-          mos = `-${mos.replace(/^[+-]/, '')}`;
-        }
-      }
-    }
-  }
-
-  // Exact mathematical fallback/validation if price & intrinsic value are present
-  if (price && iv) {
-    const numP = parseFloat(price.replace(/,/g, ''));
-    const numIv = parseFloat(iv.replace(/,/g, ''));
-    if (!isNaN(numP) && !isNaN(numIv) && numP > 0 && numIv > 0) {
-      const exactMos = ((numIv - numP) / numIv * 100);
-      const parsedMosNum = mos ? parseFloat(mos.replace(/[%+]/g, '').trim()) : NaN;
-      if (!mos || isNaN(parsedMosNum) || Math.abs(parsedMosNum - exactMos) > 0.5) {
-        mos = exactMos.toFixed(2) + "%";
-      }
-    }
-  }
-
-  // 4. Decision / Verdict (structured footer first, then Part 11 final verdict)
-  let decision: string | null = structuredMetrics?.decision || null;
-  if (decision === 'ACCUMULATE' && !state.config?.portfolio?.holdsPosition) {
-    decision = 'INVEST';
-  }
-  if (!decision) {
-    const bodyText = text.replace(/^---[\s\S]*?---\r?\n/, '');
-    const decSearchText = verdictText || bodyText;
-    // Strip template examples to prevent prompt echoes from being matched as verdicts
-    const cleanDecSearchText = decSearchText.replace(/\|\s*\*{0,2}Final Portfolio Action Directive\*{0,2}\s*\|\s*\*{0,2}INVEST\s*\/\s*PASS[^\n]*\n/gi, '');
-    const decMatch = cleanDecSearchText.match(/(?:Final Portfolio Action Directive|Portfolio Action Directive|Action Directive|Audited Portfolio Verdict|Authoritative Portfolio Verdict|Portfolio Verdict|Action on Existing (?:Holding|Shares)|Mandate Decision|Definitive Action|Definitive Verdict|EXISTING POSITION VERDICT|PORTFOLIO ALLOCATION ACTION|Allocation Action|FINAL CAPITAL ALLOCATION DECISION|Definitive Decision|Final Definitive Decision|FINAL DECISION|Investment Decision|Ultimate Verdict|Decision Classification|Final Recommendation Check|FINAL DEFINITIVE VERDICT|RECOMMENDATION|Suggested Action|Decision)[^a-zA-Z\n]{1,50}\b(INVEST|PASS|HOLD|ACCUMULATE|MAINTAIN|TRIM|LIQUIDATE|EXIT|ESCALATE(?:\s+TO\s+FULL\s+MODE)?)\b/i) ||
-                     bodyText.replace(/\|\s*\*{0,2}Final Portfolio Action Directive\*{0,2}\s*\|\s*\*{0,2}INVEST\s*\/\s*PASS[^\n]*\n/gi, '').match(/(?:Final Portfolio Action Directive|Portfolio Action Directive|Action Directive|Audited Portfolio Verdict|Authoritative Portfolio Verdict|Portfolio Verdict|Action on Existing (?:Holding|Shares)|Mandate Decision|Definitive Action|Definitive Verdict|EXISTING POSITION VERDICT|PORTFOLIO ALLOCATION ACTION|Allocation Action|FINAL CAPITAL ALLOCATION DECISION|Definitive Decision|Final Definitive Decision|FINAL DECISION|Investment Decision|Ultimate Verdict|Decision Classification|Final Recommendation Check|FINAL DEFINITIVE VERDICT|RECOMMENDATION|Definitive Verdict|VERDICT|Suggested Action|Decision)[^a-zA-Z\n]{1,50}\b(INVEST|PASS|HOLD|ACCUMULATE|MAINTAIN|TRIM|LIQUIDATE|EXIT|ESCALATE(?:\s+TO\s+FULL\s+MODE)?)\b/i);
-    if (decMatch) {
-      decision = decMatch[1].toUpperCase();
-      if (decision.includes('ESCALATE')) decision = 'ESCALATE';
-      if (decision === 'MAINTAIN') decision = 'HOLD';
-      if (decision === 'TRIM') decision = 'HOLD'; // Never-Trim Compounding Doctrine
-      if (decision === 'ACCUMULATE') decision = state.config?.portfolio?.holdsPosition ? 'ACCUMULATE' : 'INVEST';
-      if (decision === 'EXIT') decision = 'LIQUIDATE';
-    }
-  }
-
-  // 5. Lynch Archetype (structured footer first, then Part 9 GFM table row)
-  let lynch: string | null = structuredMetrics?.lynch_profile || null;
-  if (!lynch) {
-    const lynchTableMatch = text.match(/\|\s*\*{0,2}(Cyclical Compounder|Pure Commodity Cyclical|Wide-Moat Stalwart|Slow Grower|Stalwart|Fast Grower|Cyclical|Asset Play|Turnaround)\*{0,2}\s*\|\s*\*{0,2}ACTIVE ARCHETYPE\*{0,2}/i);
-    const lynchMatch = lynchTableMatch || text.match(/(?:Classification|Archetype Assignment|Lynch Archetype Classification|Lynch Archetype|Lynch Category)[^a-zA-Z\n]{1,30}\b(Cyclical Compounder|Pure Commodity Cyclical|Wide-Moat Stalwart|Slow Grower|Stalwart|Fast Grower|Cyclical|Asset Play|Turnaround)\b(?![,\/])/i);
-    if (lynchMatch) lynch = lynchMatch[1].trim();
-  }
-
-  // EPV Floor for calibration log (structured footer first, then table regex)
-  let epvFloor: string | null = structuredMetrics?.epv_floor || null;
-  if (!epvFloor) {
-    const epvMatch = text.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Zero-Growth\\s+)?EPV\\s+Floor[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, 'i'));
-    if (epvMatch) epvFloor = `$${epvMatch[1]}`;
-  }
-
-  // 6. Company Name (strictly avoid cross-line capture and peer misattribution)
-  let company: string | null = null;
-  if (state.competitorRadar?.targetName && (!ticker || (state.competitorRadar.targetTicker || '').toUpperCase() === ticker.toUpperCase())) {
-    company = state.competitorRadar.targetName;
-  }
-  if (!company && ticker) {
-    const tickerEscaped = ticker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const directCompMatch = text.match(new RegExp(`([A-Z][A-Za-z0-9 \\t,\\.&]{2,60}?)(?:\\s*\\(${tickerEscaped}\\)|\\s*\\([A-Z]+:\\s*${tickerEscaped}\\))`, 'i'));
-    if (directCompMatch) {
-      company = directCompMatch[1].replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').replace(/[:\|\-]+$/, '').trim();
-    }
-  }
-  if (!company) {
-    const compMatch = text.match(/(?:source documents provided for|coverage of|target company:\s*|analyzing\s*)([A-Z0-9 \t,\.\&]+?)(?:\s*\(NYSE:|\s*\(NASDAQ:|\s*\([A-Z]{1,5}\s*:\s*[A-Z]{1,5}\)|\s*\([A-Z]{1,5}\))/i) ||
-                      text.match(/([A-Z][A-Za-z0-9 \t,\.\&]{2,60}?)(?:\s*\([A-Z]{1,5}\s*:\s*[A-Z]{1,5}\)|\s*\(NASDAQ:\s*[A-Z]{1,5}\)|\s*\(NYSE:\s*[A-Z]{1,5}\))/);
-    if (compMatch) {
-      company = compMatch[1].replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').replace(/[:\|\-]+$/, '').trim();
-      if (company.length > 70) company = company.slice(0, 70).trim();
-    }
-  }
-  if (!company) {
-    const filingTitleMatch = text.match(/(?:Primary\s+)?(?:Annual Regulatory Filing|Interim Regulatory Filing):\*{0,2}\s*([A-Za-z0-9 \t,\.\&]{2,60}?)(?: Form 10-K| Form 10-Q| Form 20-F)/i) ||
-                            text.match(/\*\*Company:\*\*\s*([^\r\n]+)/i);
-    if (filingTitleMatch) {
-      company = filingTitleMatch[1].replace(/[*#]/g, '').trim();
-    }
-  }
-
-  // Append-Only Decision Calibration Log (deduplicated by ticker + period + mode)
-  if (ticker && ticker !== "UNSPECIFIED" && iv && decision) {
-    try {
-      appendCalibrationLogEntry({
-        date: new Date().toISOString().split('T')[0],
-        ticker,
-        company: company || "",
-        period,
-        mode: state.config?.sessionMode || "full",
-        model,
-        tape_price: price ? `$${price}` : "",
-        intrinsic_value: `$${iv}`,
-        epv_floor: epvFloor || "",
-        margin_of_safety: mos || "",
-        decision,
-        lynch_profile: lynch || "",
-        holds_position: state.config?.portfolio?.holdsPosition ? "true" : "false",
-      });
-    } catch (calErr) {
-      console.warn("[Calibration Log] Non-fatal error appending entry:", calErr);
-    }
-  }
-
-  const hasImminentEarnings = typeof state.config?.daysToNextEarnings === 'number' && state.config.daysToNextEarnings >= 0 && state.config.daysToNextEarnings <= 14;
-
-  const frontmatter = [
-    '---',
-    `ticker: ${ticker}`,
-    company ? `company: "${company}"` : null,
-    `period: ${period}`,
-    price ? `market_price: ${price}` : null,
-    iv ? `intrinsic_value: ${iv}` : null,
-    mos ? `margin_of_safety: "${mos}"` : null,
-    decision ? `decision: ${decision}` : null,
-    lynch ? `lynch_profile: "${lynch}"` : null,
-    state.config?.portfolio?.holdsPosition && state.config?.portfolio?.entryPrice ? `user_cost_basis: ${state.config.portfolio.entryPrice}` : null,
-    state.config?.portfolio?.holdsPosition && state.config?.portfolio?.currentWeight ? `user_portfolio_weight: "${state.config.portfolio.currentWeight.replace(/%+$/, '')}%"` : null,
-    state.config?.lastEarningsDate ? `last_earnings_date: "${state.config.lastEarningsDate}"` : null,
-    state.config?.nextEarningsDate ? `next_earnings_date: "${state.config.nextEarningsDate}"` : null,
-    typeof state.config?.daysToNextEarnings === 'number' ? `days_to_next_earnings: ${state.config.daysToNextEarnings}` : null,
-    hasImminentEarnings ? `earnings_horizon_status: "Pre-Earnings Horizon (Reports ${state.config?.nextEarningsDate} in ${state.config?.daysToNextEarnings}d)"` : null,
-    state.config?.isAdr ? 'is_adr: true' : null,
-    state.config?.country ? `country: "${state.config.country}"` : null,
-    `date: ${new Date().toISOString().split('T')[0]}`,
-    `ai_model: ${model}`,
-    'tags:',
-    '  - value-investing',
-    '  - valuation-dossier',
-    '---',
-    ''
-  ].filter(Boolean).join('\n');
-
-  const isInterim = isInterimEarningsReleaseSession();
-  if (isInterim) {
-    const lines = frontmatter.split("\n");
-    const closingIdx = lines.lastIndexOf("---");
-    if (closingIdx !== -1) {
-      lines.splice(closingIdx, 0, 'filing_status: "Interim Earnings Release (Pending SEC Form 10-Q)"', 'refresh_required: true');
-      return lines.join("\n");
-    }
-  }
-
+  const { frontmatter } = extractFrontmatterWithContext(text, ticker, period, configPrice, model, {
+    config: state.config,
+    competitorRadar: state.competitorRadar,
+    pythonValuation: state.pythonValuation,
+    isInterimEarningsRelease: isInterimEarningsReleaseSession(),
+    persistCalibrationLog: true,
+  });
   return frontmatter;
 }
 
@@ -4839,21 +4620,8 @@ app.post("/api/flex/cancel-wait", (req: Request, res: Response) => {
 });
 
 
-// Append-Only Decision Calibration Log (CSV download or ?format=json)
-app.get("/api/calibration-log", (req: Request, res: Response) => {
-  try {
-    const { csv, entries } = readCalibrationLog();
-    if (String(req.query.format || "").toLowerCase() === "json") {
-      res.json({ count: entries.length, entries });
-      return;
-    }
-    res.setHeader("Content-disposition", 'attachment; filename="decision_calibration_log.csv"');
-    res.setHeader("Content-type", "text/csv; charset=utf-8");
-    res.send(csv);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || "Failed to read calibration log." });
-  }
-});
+// Append-Only Decision Calibration Log & Live Scorecard Auditor (/api/calibration-log & /api/calibration-log/audit)
+app.use(createCalibrationRouter());
 
 // Download full Markdown file formatted for Obsidian
 app.get("/api/session/export", async (req: Request, res: Response) => {
@@ -5035,209 +4803,7 @@ async function saveAndUploadFile(name: string, content: Buffer | string, mimeTyp
   return log;
 }
 
-function decodeHtmlEntities(input: string): string {
-  if (!input) return "";
-  const namedMap: Record<string, string> = {
-    nbsp: " ",
-    tab: " ",
-    amp: "&",
-    quot: "\"",
-    apos: "'",
-    lt: "<",
-    gt: ">",
-    rsquo: "'",
-    lsquo: "'",
-    rdquo: "\"",
-    ldquo: "\"",
-    ndash: "-",
-    mdash: "—",
-    bull: "-",
-    middot: "·",
-    divide: "/",
-    times: "x",
-    plusmn: "+/-",
-    deg: "°",
-    euro: "€",
-    pound: "£",
-    yen: "¥",
-    copy: "(c)",
-    reg: "(R)",
-    aacute: "á",
-    agrave: "à",
-    atilde: "ã",
-    acirc: "â",
-    eacute: "é",
-    ecirc: "ê",
-    iacute: "í",
-    oacute: "ó",
-    otilde: "õ",
-    ocirc: "ô",
-    uacute: "ú",
-    ccedil: "ç",
-    ntilde: "ñ",
-    Aacute: "Á",
-    Atilde: "Ã",
-    Eacute: "É",
-    Iacute: "Í",
-    Oacute: "Ó",
-    Otilde: "Õ",
-    Uacute: "Ú",
-    Ccedil: "Ç",
-    Ntilde: "Ñ",
-  };
-  return input
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-      const code = parseInt(hex, 16);
-      if (code === 9 || code === 160) return " ";
-      if (code < 32 || code > 0x10ffff) return " ";
-      try { return String.fromCodePoint(code); } catch { return " "; }
-    })
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const code = parseInt(dec, 10);
-      if (code === 9 || code === 160) return " ";
-      if (code < 32 || code > 0x10ffff) return " ";
-      try { return String.fromCodePoint(code); } catch { return " "; }
-    })
-    .replace(/&([a-zA-Z]+);/g, (match, name) => {
-      if (name in namedMap) return namedMap[name];
-      const lower = name.toLowerCase();
-      return lower in namedMap ? namedMap[lower] : match;
-    });
-}
-
-function cleanSecHtmlToMarkdown(htmlContent: string, filingType: string, metadata: any): string {
-  let output = htmlContent;
-  
-  // Remove inline XBRL headers and XML schema indicators completely
-  output = output.replace(/<ix:header[\s\S]*?<\/ix:header>/gi, '');
-  output = output.replace(/&lt;\?xml[\s\S]*?\?&gt;/gi, '');
-  output = output.replace(/<\?xml[\s\S]*?\?>/gi, '');
-  output = output.replace(/&lt;!--[\s\S]*?--&gt;/gi, '');
-  output = output.replace(/&lt;\/?[a-z]{2,8}:[a-z0-9_-]+[\s\S]*?&gt;/gi, '');
-  output = output.replace(/<\/?[a-z]{2,8}:[a-z0-9_-]+[^>]*?>/gi, '');
-
-  // Strip head, style, script, noscript, svg, iframe
-  output = output.replace(/<head[\s\S]*?<\/head>/gi, '');
-  output = output.replace(/<style[\s\S]*?<\/style>/gi, '');
-  output = output.replace(/<script[\s\S]*?<\/script>/gi, '');
-  output = output.replace(/<noscript[\s\S]*?<\/noscript>/gi, '');
-  output = output.replace(/<svg[\s\S]*?<\/svg>/gi, '');
-  output = output.replace(/<iframe[\s\S]*?<\/iframe>/gi, '');
-  
-  // Remove hidden display:none elements
-  output = output.replace(/<[^>]*?style\s*=\s*['"]\s*display\s*:\s*none[\s\S]*?\/?>[\s\S]*?<\/div>/gi, '');
-  
-  // Map HTML table rows to clean single-line Markdown rows, dropping empty EDGAR spacer cells
-  // while preserving 100% of non-empty values (including $, negative parens, %, dashes, and labels)
-  output = output.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_rowMatch, rowInner: string) => {
-    const cells: string[] = [];
-    const cellRegex = /<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = cellRegex.exec(rowInner)) !== null) {
-      const cleanedCell = decodeHtmlEntities(m[1].replace(/<[^>]*?>/g, ' '))
-        .replace(/[\r\n\t]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (cleanedCell.length > 0) {
-        cells.push(cleanedCell);
-      }
-    }
-    if (cells.length === 0) {
-      // Fallback for rare malformed rows without <td>/<th> tags
-      const fallbackText = decodeHtmlEntities(rowInner.replace(/<[^>]*?>/g, ' '))
-        .replace(/[\r\n\t]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      return fallbackText.length > 0 ? `\n${fallbackText}\n` : '';
-    }
-    return `\n| ${cells.join(' | ')} |\n`;
-  });
-
-  // Safe fallback for any unclosed/malformed table tags outside matched <tr>...</tr> blocks
-  output = output.replace(/<\/tr>/gi, '\n');
-  output = output.replace(/<\/(?:td|th)>/gi, ' | ');
-
-  // Strip remaining HTML tags
-  output = output.replace(/<[^>]*?>/g, '');
-
-  // Decode HTML entities (&#9;, &nbsp;, smart quotes, dashes, accented characters, etc.)
-  output = decodeHtmlEntities(output);
-
-  // Strip raw leftovers of entity elements, namespace strings, or raw SGML tags
-  output = output.replace(/^[?\s]*xml version=[\s\S]*?\?[?\s]*$/gim, '');
-  output = output.replace(/^[a-z0-9]+-[0-9]{8}\s*$/gim, '');
-  output = output.replace(/\r/g, '');
-
-  // Split, trim lines, filter out empty space lines safely
-  output = output.split('\n')
-    .map(line => line.trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/[ \t]+/g, ' '); // collapse inline spaces
-
-  // Truncation Boilerplate Stripping
-  const fType = (filingType || '').toUpperCase();
-  const skipLength = Math.min(output.length * 0.3, 75000); // Skip initial portion to avoid Table of Contents false matches
-
-  if (fType.includes("20-F") || fType.includes("40-F")) {
-    const searchArea = output.slice(skipLength);
-    // For Form 20-F, Item 17/18 IS the Audited Consolidated Financial Statements. Never truncate ITEM 17 or ITEM 18!
-    const cutoffIndex = searchArea.search(/\n(ITEM\s*19\.|SIGNATURES\b)/gi);
-    if (cutoffIndex !== -1) {
-      output = output.slice(0, skipLength + cutoffIndex) + "\n\n> [... ADMINISTRATIVE EXHIBITS / SIGNATURES STRIPPED FOR TOKEN CONSERVATION ...]\n";
-    }
-  } else if (fType.includes("6-K")) {
-    const searchArea = output.slice(skipLength);
-    const cutoffIndex = searchArea.search(/\nSIGNATURES\b/gi);
-    if (cutoffIndex !== -1) {
-      output = output.slice(0, skipLength + cutoffIndex) + "\n\n> [... SIGNATURES STRIPPED FOR TOKEN CONSERVATION ...]\n";
-    }
-  } else if (fType.includes("10-K") || fType.includes("10-Q")) {
-    const searchArea = output.slice(skipLength);
-    // Part IV contains exhibits and certifications. Item 15 contains financial statements or schedules in some 10-Ks,
-    // so strictly truncate at Part IV / Item 16 if present.
-    const cutoffIndex = searchArea.search(/\n(PART\s*IV|ITEM\s*16\.)\b/gi);
-    if (cutoffIndex !== -1) {
-      output = output.slice(0, skipLength + cutoffIndex) + "\n\n> [... PART IV / ADMINISTRATIVE EXHIBITS STRIPPED FOR TOKEN CONSERVATION ...]\n";
-    }
-  } else if (fType.includes("DEF 14A") || fType.includes("PROXY")) {
-    // Cut off massive appendices, voting mechanics, and non-binding activist shareholder proposals
-    // Prevents Gemini API prompt blocks (blockReason = OTHER) while preserving 100% of executive comp, beneficial ownership, and governance
-    const searchArea = output.slice(skipLength);
-    const tailIndex = searchArea.search(/\n(?:#+\s*)?(?:Proposal\s*(?:Number\s*)?[4-9]:\s*(?:Shareholder|Stockholder)\s*Proposal|STOCKHOLDER\s+PROPOSALS|SHAREHOLDER\s+PROPOSALS|PROPOSALS\s+SUBMITTED\s+BY\s+(?:STOCKHOLDERS|SHAREHOLDERS)|OTHER\s+MATTERS|APPENDIX\s+[A-Z]|ANNEX\s+[A-Z]|FORM\s+OF\s+PROXY|HOUSEHOLDING)\b/i);
-    if (tailIndex !== -1) {
-      output = output.slice(0, skipLength + tailIndex) + "\n\n> [... NON-BINDING SHAREHOLDER PROPOSALS & ADMINISTRATIVE MATTERS STRIPPED FOR TOKEN CONSERVATION & SAFETY COMPLIANCE ...]\n";
-    }
-    // Remove voting Q&As
-    const qaMatch = output.search(/\n(QUESTIONS AND ANSWERS|INFORMATION ABOUT THE ANNUAL MEETING)\b/gi);
-    const qaEndMatch = output.search(/\n(PROPOSAL 1|ELECTION OF DIRECTORS|CORPORATE GOVERNANCE)\b/gi);
-    if (qaMatch !== -1 && qaEndMatch !== -1 && qaMatch > skipLength && qaMatch < qaEndMatch) {
-      output = output.slice(0, qaMatch) + "\n\n> [... ADMINISTRATIVE VOTING MECHANICS STRIPPED FOR TOKEN CONSERVATION ...]\n\n" + output.slice(qaEndMatch);
-    }
-    // Remove Auditor Ratification
-    const auditStart = output.search(/\n(RATIFICATION OF.*?INDEPENDENT|REPORT OF THE AUDIT COMMITTEE)\b/gi);
-    if (auditStart !== -1 && auditStart > skipLength) {
-      const remaining = output.slice(auditStart + 100);
-      const nextSecMatch = remaining.search(/\n(PROPOSAL \d+|EXECUTIVE COMPENSATION|SECURITY OWNERSHIP)\b/gi);
-      if (nextSecMatch !== -1) {
-        output = output.slice(0, auditStart) + "\n\n> [... AUDITOR RATIFICATION STRIPPED FOR TOKEN CONSERVATION ...]\n\n" + remaining.slice(nextSecMatch);
-      }
-    }
-  }
-
-  // Prepend metadata headers
-  let prefix = "";
-  if (metadata) {
-    prefix += `# ${metadata.company || 'Unknown Company'}\n\n`;
-    prefix += `**Filing Type:** ${filingType}\n`;
-    prefix += `**Filing Date:** ${metadata.filed_date || 'N/A'}\n`;
-    prefix += `**Period of Report:** ${metadata.period_date || 'N/A'}\n`;
-    prefix += `**Fiscal Year End:** ${metadata.fye || 'N/A'}\n`;
-    prefix += "===\n\n";
-  }
-
-  return prefix + output.trim();
-}
+// decodeHtmlEntities & cleanSecHtmlToMarkdown live in server/ingest/secHtmlCleaner.ts
 
 async function resolveCik(ticker: string, secUserAgent: string): Promise<string> {
   const cleanTicker = ticker.trim().toUpperCase();
@@ -7085,117 +6651,7 @@ app.post("/api/ingest/transcript", async (req: Request, res: Response) => {
   }
 });
 
-function cleanTranscriptTextBlock(text: string): string {
-  const boilerplateRegexes = [
-    /welcome to the.*(earnings|conference call)/i,
-    /(quarter|year).*earnings conference call/i,
-    /call is being recorded/i,
-    /conference is being recorded/i,
-    /is being webcast/i,
-    /webcast live/i,
-    /replay the call/i,
-    /view the transcript/i,
-    /opening remarks/i,
-    /turn the call over to/i,
-    /turn the conference over to/i,
-    /please go ahead/i,
-    /listen-only mode/i,
-    /operator assistance/i,
-    /press star zero/i,
-    /telephone keypad/i,
-    /question and answer session will follow/i,
-    /question-and-answer session/i,
-    /speaking first today is/i,
-    /on the call with me are/i,
-    /joined today by/i,
-    /investor relations website/i,
-    /earnings press release/i,
-    /supplement our prepared remarks/i,
-    /prepared remarks to our website/i,
-    /post our prepared remarks/i,
-    /outlook slides/i,
-    /growth comparisons we make/i,
-    /growth rates are the same/i,
-    /framework for assessing how our/i,
-    /thank you for joining us/i,
-    /thanks for joining the call/i,
-    /forward-looking statements/i,
-    /forward-looking statement/i,
-    /safe harbor/i,
-    /risk factors/i,
-    /filed with the SEC/i,
-    /filings with the SEC/i,
-    /form 10-k/i,
-    /form 8-k/i,
-    /form 10-q/i,
-    /securities and exchange commission/i,
-    /obligation to update/i,
-    /duty to update/i,
-    /results.*differ materially/i,
-    /results could materially differ/i,
-    /non-gaap/i,
-    /reconciliation of/i,
-    /substitute for or superior to/i,
-    /substitute for, or superior to/i,
-    /risks and uncertainties/i,
-    /clarifying items to aid investors/i,
-    /live transmission/i,
-    /future use of the recording/i,
-    /transcript.*generated/i,
-    /speech recognition/i,
-    /errors or omissions/i,
-    /not a certified transcript/i,
-    /disclaimer/i
-  ];
-
-  const abbrevs: Record<string, string> = {
-    "Mr.": "MR_PH", "Ms.": "MS_PH", "Mrs.": "MRS_PH", "Dr.": "DR_PH",
-    "C.F.O.": "CFO_PH", "C.E.O.": "CEO_PH", "E.P.S.": "EPS_PH", "U.S.": "US_PH",
-    "Co.": "CO_PH", "Inc.": "INC_PH", "Ltd.": "LTD_PH"
-  };
-
-  const restored: Record<string, string> = {};
-  Object.entries(abbrevs).forEach(([k,v]) => { restored[v] = k; });
-
-  const paragraphs = text.split("\n");
-  const cleanedParagraphs: string[] = [];
-
-  for (let paragraph of paragraphs) {
-    let pStr = paragraph.trim();
-    if (!pStr) continue;
-
-    Object.entries(abbrevs).forEach(([k,v]) => {
-      pStr = pStr.replace(new RegExp(k.replace(/\./g, '\\.'), 'g'), v);
-    });
-
-    const sentences = pStr.split(/(?<=[.!?])\s+/);
-    const keptSentences: string[] = [];
-
-    for (let sentence of sentences) {
-      let cleanSentence = sentence;
-      Object.entries(restored).forEach(([v,k]) => {
-        cleanSentence = cleanSentence.replace(new RegExp(v, 'g'), k);
-      });
-
-      let isBoiler = false;
-      for (const rx of boilerplateRegexes) {
-        if (rx.test(cleanSentence)) {
-          isBoiler = true;
-          break;
-        }
-      }
-      if (!isBoiler) {
-        keptSentences.push(cleanSentence);
-      }
-    }
-
-    if (keptSentences.length > 0) {
-      cleanedParagraphs.push(keptSentences.join(" "));
-    }
-  }
-
-  return cleanedParagraphs.join("\n\n").trim();
-}
+// cleanTranscriptTextBlock lives in server/ingest/secHtmlCleaner.ts
 
 // ------------------------------------------
 

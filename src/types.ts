@@ -41,6 +41,13 @@ export interface HybridConfig {
 
 export type SessionMode = 'slingshot' | 'full' | 'sentinel';
 
+export interface ScreenerOriginMetadata {
+  discoveryLenses: string[];
+  softFlags: string[];
+  archetype: string;
+  stagedAt: string;
+}
+
 export interface SessionConfig {
   ticker: string;
   period: string;
@@ -61,6 +68,10 @@ export interface SessionConfig {
   isAdr?: boolean;
   country?: string | null;
   priorDossierPath?: string | null;
+  marketCapUsd?: number | null;
+  sector?: string | null;
+  industry?: string | null;
+  screenerOrigin?: ScreenerOriginMetadata | null;
 }
 
 export interface FileLog {
@@ -245,11 +256,21 @@ export interface PythonValuationResult {
     tier: string;
   }>;
   epv_per_share: number;
+  epv_per_share_native?: number;
+  net_cash?: number;
   dcf_bear: number;
   dcf_base: number;
   dcf_bull: number;
   dcf_expected: number;
+  dcf_expected_native?: number;
   implied_reverse_g_pct: number;
+  archetype?: string;
+  fx_rate?: number;
+  ordinary_shares?: number;
+  ads_ratio_implied?: number;
+  oe_norm?: number;
+  bolsa_reinv_adj_multiple?: number;
+  interest_coverage?: number;
   okr_scorecard: PythonOkrItem[];
   okr_passed_count: number;
   forensic_4vectors: PythonForensicVector[];

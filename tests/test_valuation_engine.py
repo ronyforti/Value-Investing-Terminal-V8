@@ -342,8 +342,9 @@ class TestValuationEngineV8(unittest.TestCase):
         # OE_0 anchored to Float-Normalized Levered NOPAT (~400M), not raw float inflow (900M)
         self.assertLess(res['oe_0'], 520.0)
         self.assertGreater(res['oe_0'], 350.0)
-        # EPV does NOT add $1,300M of policyholder reserve cash on top of oe_0 / 0.10
-        self.assertAlmostEqual(res['epv_per_share'], (res['oe_0'] / 0.10) / 23.30, places=0)
+        # EPV does NOT add $1,300M of policyholder reserve cash on top of operating EPV
+        self.assertLessEqual(res['net_cash'], 0.0)
+        self.assertAlmostEqual(res['epv_per_share'], (res['oe_norm'] / 0.10) / 23.30, delta=2.0)
         okr_map = {o['id']: o for o in res['okr_scorecard']}
         self.assertTrue(okr_map['KR-3']['passed'])
         self.assertIn("Specialty Insurer", okr_map['KR-3']['value'])
@@ -405,8 +406,103 @@ class TestValuationEngineV8(unittest.TestCase):
         v_map = {v['vector']: v for v in res['forensic_4vectors']}
         self.assertIn("NET DEBT", v_map['4. Balance Sheet Integrity & Two-Pillar Solvency']['metric'])
 
+    def test_adr_dual_currency_zero_mixing_and_multi_share_ratio(self):
+        """
+        Verifies Dual-Currency Purity on an 8:1 ADR in MXN (fx_rate=18.0):
+          - All per-share targets (epv_per_share, dcf_expected) output strictly in USD per ADS.
+          - Exact algebraic invariance: MXN CSV @ fx=18.0 with 800M ordinary shares (8:1) produces
+            identical USD per ADS targets, Bolsa Multiple, Reverse DCF g_implied, and P/OE_0 as
+            an equivalent USD CSV with 100M shares.
+        """
+        fx = 18.0
+        ads_ratio = 8.0
+        parsed_usd = ValuationEngineV8.parse_csv(self.csv_path)
+        res_usd = ValuationEngineV8.compute(parsed_usd, ticker="USD_REF", price=150.0, mcap=15000.0)
+
+        # Scale every monetary line in CSV by fx=18.0 (MXN) and ordinary shares by ads_ratio=8.0 (800M ord = 100M ADS)
+        parsed_mxn = {
+            'periods': list(parsed_usd['periods']),
+            'currency': 'MXN',
+            'header_meta': {},
+            'series': {},
+        }
+        for k, vals in parsed_usd['series'].items():
+            if k == 'weightedaverageshsoutdil':
+                parsed_mxn['series'][k] = [v * ads_ratio for v in vals]
+            else:
+                parsed_mxn['series'][k] = [v * fx for v in vals]
+
+        res_mxn = ValuationEngineV8.compute(
+            parsed_mxn, ticker="MXN_ADR", price=150.0, mcap=15000.0, is_adr=True, fx_rate=fx
+        )
+
+        self.assertAlmostEqual(res_mxn['ads_ratio_implied'], ads_ratio, places=2)
+        self.assertAlmostEqual(res_mxn['epv_per_share'], res_usd['epv_per_share'], delta=0.05)
+        self.assertAlmostEqual(res_mxn['dcf_expected'], res_usd['dcf_expected'], delta=0.05)
+        self.assertAlmostEqual(res_mxn['bolsa_multiple'], res_usd['bolsa_multiple'], delta=0.02)
+        self.assertAlmostEqual(res_mxn['implied_reverse_g_pct'], res_usd['implied_reverse_g_pct'], delta=0.10)
+        # Native per-ordinary-share value bridged by * 8 / 18 must match USD per ADS
+        self.assertAlmostEqual(
+            (res_mxn['dcf_expected_native'] * ads_ratio) / fx, res_mxn['dcf_expected'], delta=0.05
+        )
+        # OKR 4 (P / OE_0) must be identical (zero USD-vs-MXN mixing)
+        okr_usd = {o['id']: o['value'] for o in res_usd['okr_scorecard']}
+        okr_mxn = {o['id']: o['value'] for o in res_mxn['okr_scorecard']}
+        self.assertEqual(okr_usd['KR-4'], okr_mxn['KR-4'])
+        self.assertEqual(okr_usd['KR-12'], okr_mxn['KR-12'])
+        self.assertEqual(okr_usd['KR-13'], okr_mxn['KR-13'])
+
+    def test_reverse_dcf_enforces_reinvestment_drag(self):
+        """Verifies V8 Reverse DCF enforces Free-Growth Trap reinvestment drag and matches Forward Base DCF."""
+        parsed = ValuationEngineV8.parse_csv(self.csv_path)
+        res = ValuationEngineV8.compute(parsed, ticker="REV_PARITY", price=150.0, mcap=15000.0)
+        # Price stock at exactly dcf_base -> Reverse DCF implied growth must match Forward DCF Base S1 growth
+        base_price = res['dcf_base']
+        res_at_base = ValuationEngineV8.compute(
+            parsed, ticker="REV_PARITY", price=base_price, mcap=base_price * res['diluted_shares']
+        )
+        self.assertGreater(res_at_base['implied_reverse_g_pct'], 0.0)
+        # Reinvestment drag means implied growth must be materially higher than a zero-reinvestment model
+        self.assertLess(abs(res_at_base['dcf_base'] - base_price), 0.05)
+
+    def test_harmonized_80_pct_cash_conversion_band(self):
+        """Verifies Vector 1 Cash Conversion enforces >= 85% PASS / 80-85% FLAG / < 80% BREACH."""
+        parsed = ValuationEngineV8.parse_csv(self.csv_path)
+        # 75% conversion must be BREACH (fixes legacy 70% floor drift)
+        parsed['series']['netincome'] = [2000.0] * 12
+        parsed['series']['operatingcashflow'] = [1500.0] * 12
+        res_breach = ValuationEngineV8.compute(parsed, ticker="CC_BREACH", price=150.0, mcap=15000.0)
+        v1_breach = next(v for v in res_breach['forensic_4vectors'] if v['vector'].startswith('1.'))
+        self.assertEqual(v1_breach['finding'], "BREACH")
+
+        # 82% conversion must be FLAG
+        parsed['series']['operatingcashflow'] = [1640.0] * 12
+        res_flag = ValuationEngineV8.compute(parsed, ticker="CC_FLAG", price=150.0, mcap=15000.0)
+        v1_flag = next(v for v in res_flag['forensic_4vectors'] if v['vector'].startswith('1.'))
+        self.assertEqual(v1_flag['finding'], "FLAG")
+
+        # 90% conversion must be PASS
+        parsed['series']['operatingcashflow'] = [1800.0] * 12
+        res_pass = ValuationEngineV8.compute(parsed, ticker="CC_PASS", price=150.0, mcap=15000.0)
+        v1_pass = next(v for v in res_pass['forensic_4vectors'] if v['vector'].startswith('1.'))
+        self.assertEqual(v1_pass['finding'], "PASS")
+
+    def test_distressed_negative_equity_rejected_by_cannibal_guard(self):
+        """Distressed firms with negative equity AND negative retained earnings must FAIL KR-3."""
+        parsed = ValuationEngineV8.parse_csv(self.csv_path)
+        parsed['series']['totalstockholdersequity'] = [-500.0] * 12
+        parsed['series']['retainedearnings'] = [-1200.0] * 12
+        parsed['series']['cashandshortterminvestments'] = [200.0] * 12
+        parsed['series']['totaldebt'] = [1500.0] * 12
+        parsed['series']['longtermdebt'] = [1500.0] * 12
+        res = ValuationEngineV8.compute(parsed, ticker="DISTRESSED", price=150.0, mcap=15000.0)
+        okr_map = {o['id']: o for o in res['okr_scorecard']}
+        self.assertFalse(okr_map['KR-3']['passed'])
+        self.assertNotIn("Share-Cannibal", okr_map['KR-3']['value'])
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

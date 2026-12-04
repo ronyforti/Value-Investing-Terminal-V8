@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import path from "path";
 import fs from "fs";
 import { PythonValuationResult, SessionConfig, SessionMode } from "../types.js";
+import { extractStructuredMetricsBlock } from "../utils/calibrationLog.js";
 
 /**
  * Executes the Python mechanical valuation engine out-of-band and in parallel.
@@ -34,6 +35,15 @@ export async function runPythonValuation(
     "--format", "json"
   ];
 
+  if (config.marketCapUsd && config.marketCapUsd > 0) {
+    args.push("--mcap", String(config.marketCapUsd));
+  }
+  if (config.sector) {
+    args.push("--sector", config.sector);
+  }
+  if (config.industry) {
+    args.push("--industry", config.industry);
+  }
   if (config.isAdr) {
     args.push("--is-adr");
   }
@@ -78,22 +88,35 @@ export async function runPythonValuation(
   });
 }
 
-/**
- * Synthesizes the Double-Blind Valuation block by juxtaposing
- * Stream 1 (Python Mechanical Math) against Stream 2 (Gemini 4 Argon Qualitative Underwriting).
- * Appended strictly post-execution in server.ts so neither stream anchors or biases the other.
- */
-export function synthesizeDoubleBlindSection(
-  pythonVal: PythonValuationResult | null | undefined,
-  argonDossierMd: string,
-  sessionMode: SessionMode = "full",
-  config?: SessionConfig | null
-): string {
-  if (!pythonVal) {
-    return "";
-  }
+export interface Stream2ExtractedMetrics {
+  iv: number | null;
+  epv: number | null;
+  mos: string;
+  verdict: string;
+  source: "structured_json" | "regex_fallback";
+}
 
-  // Extract authoritative verdict block first to avoid matching intermediate sensitivity tables (e.g. Part 7 terminal growth caps)
+function parseDollarNum(val?: string | null): number | null {
+  if (!val) return null;
+  const cleaned = val.replace(/[$,\s]/g, "");
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Extracts Stream 2 metrics using <!-- TERMINAL_METRICS_JSON: {...} --> FIRST,
+ * falling back to Table-First + Scale-Guard regexes only for fields absent from the footer.
+ */
+export function extractStream2Metrics(argonDossierMd: string): Stream2ExtractedMetrics {
+  const structured = extractStructuredMetricsBlock(argonDossierMd);
+  let argonIv: number | null = parseDollarNum(structured?.intrinsic_value);
+  let argonEpv: number | null = parseDollarNum(structured?.epv_floor);
+  let argonMos: string = structured?.margin_of_safety || "";
+  let argonVerdict: string = structured?.decision || "";
+
+  const usedStructured = Boolean(argonIv !== null || argonEpv !== null || argonMos || argonVerdict);
+
+  // Extract authoritative verdict block for fallback regex scoping
   const p11Match = argonDossierMd.match(/^##?\s+\[?Part\s+11:/im);
   const p12Match = argonDossierMd.match(/^##?\s+\[?Part\s+12:/im);
   const m1Match = argonDossierMd.match(/^###?\s+\[?(?:(?:Pillar\s+)?6\.?\s+)?Decision-Support\s+Triage\s+Directive/im);
@@ -124,74 +147,125 @@ export function synthesizeDoubleBlindSection(
   const curSymbolPattern = "(?:[\\$\\€\\¥\\£]|CA\\$|R\\$|MX\\$|CHF|USD)?\\s*";
   const curSymbolPatternStrict = "(?:[\\$\\€\\¥\\£]|CA\\$|R\\$|MX\\$|CHF|USD)\\s*";
 
-  // Extract Stream 2 Intrinsic Value from verdict block first (prioritizing canonical GFM table), then fallback to full text
-  const ivMatch = searchTarget.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i")) ||
-                  searchTarget.match(new RegExp(`(?:^|[\\r\\n]|\\*)\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[\\\`*]{0,3}\\s*(?:[:=]|\\s+is|\\s+of)\\s*[\\\`*]{0,3}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i")) ||
-                  searchTarget.match(new RegExp(`(?:[\\\`*]{0,3})(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n$|]{0,25}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i")) ||
-                  argonDossierMd.match(new RegExp(`(?:Synthesized Final Intrinsic Value Per Share|Synthesized Final Intrinsic Value|Synthesized Intrinsic Value|Authoritative Intrinsic Value)[^$\\d\\n]{0,40}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i"));
-  const argonIv = ivMatch ? parseFloat(ivMatch[1].replace(/,/g, "")) : null;
+  if (argonIv === null) {
+    const ivMatch =
+      searchTarget.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i")) ||
+      searchTarget.match(new RegExp(`(?:^|[\\r\\n]|\\*)\\s*[\\\`*]{0,3}(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[\\\`*]{0,3}\\s*(?:[:=]|\\s+is|\\s+of)\\s*[\\\`*]{0,3}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i")) ||
+      searchTarget.match(new RegExp(`(?:[\\\`*]{0,3})(?:Refreshed\\s+|Mandate\\s+|Final\\s+|Synthesized\\s+|Sovereign\\s+|Probability-Weighted\\s+|Expected\\s+)*Intrinsic\\s+Value[^\\n$|]{0,25}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i")) ||
+      argonDossierMd.match(new RegExp(`(?:Synthesized Final Intrinsic Value Per Share|Synthesized Final Intrinsic Value|Synthesized Intrinsic Value|Authoritative Intrinsic Value)[^$\\d\\n]{0,40}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)(?!%)`, "i"));
+    argonIv = ivMatch ? parseFloat(ivMatch[1].replace(/,/g, "")) : null;
+  }
 
-  // Extract Stream 2 EPV Floor: check verdict table first, then Gate 3 crosscheck, then Part 8 table, then Part 6 table (col 3), guarding against enterprise aggregate [MB]
-  let argonEpv: number | null = null;
-  const tableEpvMatch = verdictText ? verdictText.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Authoritative\\s+|Primary\\s+|Baseline\\s+|Zero-Growth\\s+)*EPV(?:\\s+Floor)?(?:\\s+Benchmark)?[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i")) : null;
-  if (tableEpvMatch) {
-    argonEpv = parseFloat(tableEpvMatch[1].replace(/,/g, ""));
-  } else {
-    // Gate 3 in Part 12 (Forensic Audit Crosscheck)
-    const gate3Match = argonDossierMd.match(new RegExp(`Gate\\s+3[^\\n]*?(?:Zero-Growth\\s+)?EPV(?:(?:\\s+Floor)?(?:\\s+Benchmark)?)?[^\\n\\d]{1,30}${curSymbolPattern}[\\\`*]?([0-9,]+\\.?[0-9]*)[\\\`*]?`, "i")) ||
-                       argonDossierMd.match(new RegExp(`Gate\\s+3[^\\n]*?${curSymbolPattern}[\\\`*]?([0-9,]+\\.?[0-9]*)[\\\`*]?\\s*(?:Zero-Growth\\s+)?EPV`, "i"));
-    if (gate3Match) {
-      argonEpv = parseFloat(gate3Match[1].replace(/,/g, ""));
+  if (argonEpv === null) {
+    const tableEpvMatch = verdictText ? verdictText.match(new RegExp(`\\|\\s*[\\\`*]{0,3}(?:Authoritative\\s+|Primary\\s+|Baseline\\s+|Zero-Growth\\s+)*EPV(?:\\s+Floor)?(?:\\s+Benchmark)?[^\\n|]*[\\\`*]{0,3}\\s*\\|\\s*[:\\s]*[\\\`*]{0,3}${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i")) : null;
+    if (tableEpvMatch) {
+      argonEpv = parseFloat(tableEpvMatch[1].replace(/,/g, ""));
     } else {
-      // Part 8 Synthesis Tables (Step 1 and Step 2 Valuation Comparison tables)
-      const p8TableMatch = argonDossierMd.match(new RegExp(`\\|\\s*[*\\\`]{0,3}(?:Zero-Growth\\s+)?(?:Earnings\\s+Power\\s+Value|EPV)(?:\\s+Floor)?[^*\\\`|\\n]*[*\\\`]{0,3}\\s*\\|(?:[^|\\n]*\\|)?\\s*[:*\\\`]*${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i"));
-      if (p8TableMatch) {
-        argonEpv = parseFloat(p8TableMatch[1].replace(/,/g, ""));
+      const gate3Match =
+        argonDossierMd.match(new RegExp(`Gate\\s+3[^\\n]*?(?:Zero-Growth\\s+)?EPV(?:(?:\\s+Floor)?(?:\\s+Benchmark)?)?[^\\n\\d]{1,30}${curSymbolPattern}[\\\`*]?([0-9,]+\\.?[0-9]*)[\\\`*]?`, "i")) ||
+        argonDossierMd.match(new RegExp(`Gate\\s+3[^\\n]*?${curSymbolPattern}[\\\`*]?([0-9,]+\\.?[0-9]*)[\\\`*]?\\s*(?:Zero-Growth\\s+)?EPV`, "i"));
+      if (gate3Match) {
+        argonEpv = parseFloat(gate3Match[1].replace(/,/g, ""));
       } else {
-        // Part 6 Table: Column 3 (Per Diluted Share), explicitly skipping Column 2 (Total Equity $M)
-        const p6TableMatch = argonDossierMd.match(new RegExp(`\\|\\s*[*\\\`]{0,3}(?:Authoritative\\s+)?(?:Zero-Growth\\s+)?(?:Equity\\s+)?EPV\\s+Floor[^*\\\`|\\n]*[*\\\`]{0,3}\\s*\\|\\s*[^|\\n]*\\|\\s*[:*\\\`]*${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i"));
-        if (p6TableMatch) {
-          argonEpv = parseFloat(p6TableMatch[1].replace(/,/g, ""));
+        const p8TableMatch = argonDossierMd.match(new RegExp(`\\|\\s*[*\\\`]{0,3}(?:Zero-Growth\\s+)?(?:Earnings\\s+Power\\s+Value|EPV)(?:\\s+Floor)?[^*\\\`|\\n]*[*\\\`]{0,3}\\s*\\|(?:[^|\\n]*\\|)?\\s*[:*\\\`]*${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i"));
+        if (p8TableMatch) {
+          argonEpv = parseFloat(p8TableMatch[1].replace(/,/g, ""));
         } else {
-          // Part 6 explicit per-share prose:
-          const p6Prose = argonDossierMd.match(new RegExp(`(?:Authoritative\\s+)?(?:Zero-Growth\\s+)?EPV(?:Floor)?(?:Benchmark)?(?:Per\\s+Share)?[^\\n]{0,80}?${curSymbolPattern}[\\\`*]{0,3}([0-9,]+\\.?[0-9]*)[\\\`*]{0,3}(?![0-9.,]*[MB]\\b)\\s*(?:per\\s+share|/share|/sh)`, "i"));
-          if (p6Prose) {
-            argonEpv = parseFloat(p6Prose[1].replace(/,/g, ""));
+          const p6TableMatch = argonDossierMd.match(new RegExp(`\\|\\s*[*\\\`]{0,3}(?:Authoritative\\s+)?(?:Zero-Growth\\s+)?(?:Equity\\s+)?EPV\\s+Floor[^*\\\`|\\n]*[*\\\`]{0,3}\\s*\\|\\s*[^|\\n]*\\|\\s*[:*\\\`]*${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i"));
+          if (p6TableMatch) {
+            argonEpv = parseFloat(p6TableMatch[1].replace(/,/g, ""));
           } else {
-            const fallbackMatch = argonDossierMd.match(new RegExp(`(?:Zero-Growth\\s+)?EPV(?:Floor)?[^\\n]{0,50}?${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)[^\\n]{0,25}?(?:per\\s+share|/share|/sh)`, "i")) ||
-                                  argonDossierMd.match(new RegExp(`(?:Zero-Growth EPV Floor Benchmark Per Share|Zero-Growth EPV Floor Per Share|EPV Floor Benchmark Per Share|EPV Floor Per Share)[^$\\d\\n]{0,50}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i"));
-            argonEpv = fallbackMatch ? parseFloat(fallbackMatch[1].replace(/,/g, "")) : null;
+            const p6Prose = argonDossierMd.match(new RegExp(`(?:Authoritative\\s+)?(?:Zero-Growth\\s+)?EPV(?:Floor)?(?:Benchmark)?(?:Per\\s+Share)?[^\\n]{0,80}?${curSymbolPattern}[\\\`*]{0,3}([0-9,]+\\.?[0-9]*)[\\\`*]{0,3}(?![0-9.,]*[MB]\\b)\\s*(?:per\\s+share|/share|/sh)`, "i"));
+            if (p6Prose) {
+              argonEpv = parseFloat(p6Prose[1].replace(/,/g, ""));
+            } else {
+              const fallbackMatch =
+                argonDossierMd.match(new RegExp(`(?:Zero-Growth\\s+)?EPV(?:Floor)?[^\\n]{0,50}?${curSymbolPattern}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)[^\\n]{0,25}?(?:per\\s+share|/share|/sh)`, "i")) ||
+                argonDossierMd.match(new RegExp(`(?:Zero-Growth EPV Floor Benchmark Per Share|Zero-Growth EPV Floor Per Share|EPV Floor Benchmark Per Share|EPV Floor Per Share)[^$\\d\\n]{0,50}${curSymbolPatternStrict}([0-9,]+\\.?[0-9]*)(?![0-9.,]*[MB]\\b)`, "i"));
+              argonEpv = fallbackMatch ? parseFloat(fallbackMatch[1].replace(/,/g, "")) : null;
+            }
           }
         }
       }
     }
   }
 
-  const mosMatch = searchTarget.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[^\n|]*[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
-                   searchTarget.match(/(?:\|\s*)?[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety(?:\s*\(Standard\))?[^\n|%]{0,45}?(?:[:|=]\s*|\s*\|\s*)([+-]?[0-9,.]+\%)/i) ||
-                   argonDossierMd.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
-                   argonDossierMd.match(/(?:Standard Margin of Safety|Margin of Safety|Implied MoS)[^%\-\+\d]{0,30}([-+]?[0-9,]+\.?[0-9]*%)/i);
-  const argonMos = mosMatch ? mosMatch[1] : "N/A";
-
-  const decMatch = searchTarget.match(/(?:Final Portfolio Action Directive|Audited Portfolio Verdict|Suggested Action|Action Directive)[^a-zA-Z\n]{1,40}\b(INVEST|PASS|ESCALATE|HOLD|ACCUMULATE|LIQUIDATE)\b/i) ||
-                   argonDossierMd.match(/(?:Final Portfolio Action Directive|Audited Portfolio Verdict|Suggested Action|Action Directive)[^a-zA-Z\n]{1,40}\b(INVEST|PASS|ESCALATE|HOLD|ACCUMULATE|LIQUIDATE)\b/i);
-  const argonVerdict = decMatch ? decMatch[1].toUpperCase() : "EVALUATED";
-
-  // Calculate divergence between Stream 1 (Python Expected DCF) and Stream 2 (Stream 2 Synthesized IV)
-  let divergenceStatus = "N/A";
-  let divergenceSpreadPct = "N/A";
-  if (argonIv && argonIv > 0 && pythonVal.dcf_expected > 0) {
-    const diff = Math.abs(argonIv - pythonVal.dcf_expected);
-    const spread = (diff / argonIv) * 100.0;
-    divergenceSpreadPct = `${spread.toFixed(1)}%`;
-    if (spread <= 15.0) {
-      divergenceStatus = `🟢 CONVERGENT (${divergenceSpreadPct} spread — High cross-model consensus)`;
-    } else if (spread <= 25.0) {
-      divergenceStatus = `🟡 MODERATE SPREAD (${divergenceSpreadPct} spread — Review qualitative growth vs. mechanical trailing run rate)`;
-    } else {
-      divergenceStatus = `🔶 HIGH DIVERGENCE (${divergenceSpreadPct} spread — Qualitative footnote/transcript reality diverges from historical trailing financials)`;
-    }
+  if (!argonMos) {
+    const mosMatch =
+      searchTarget.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[^\n|]*[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
+      searchTarget.match(/(?:\|\s*)?[`*]{0,3}(?:Refreshed\s+|Current\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety(?:\s*\(Standard\))?[^\n|%]{0,45}?(?:[:|=]\s*|\s*\|\s*)([+-]?[0-9,.]+\%)/i) ||
+      argonDossierMd.match(/\|\s*[`*]{0,3}(?:Refreshed\s+|Standard\s+|Calculated\s+)?Margin\s+of\s+Safety[`*]{0,3}\s*\|\s*[:\s]*[`*]{0,3}([+-]?[0-9,.]+\%)/i) ||
+      argonDossierMd.match(/(?:Standard Margin of Safety|Margin of Safety|Implied MoS)[^%\-\+\d]{0,30}([-+]?[0-9,]+\.?[0-9]*%)/i);
+    argonMos = mosMatch ? mosMatch[1] : "N/A";
   }
+
+  if (!argonVerdict) {
+    const decMatch =
+      searchTarget.match(/(?:Final Portfolio Action Directive|Audited Portfolio Verdict|Suggested Action|Action Directive)[^a-zA-Z\n]{1,40}\b(INVEST|PASS|ESCALATE|HOLD|ACCUMULATE|LIQUIDATE)\b/i) ||
+      argonDossierMd.match(/(?:Final Portfolio Action Directive|Audited Portfolio Verdict|Suggested Action|Action Directive)[^a-zA-Z\n]{1,40}\b(INVEST|PASS|ESCALATE|HOLD|ACCUMULATE|LIQUIDATE)\b/i);
+    argonVerdict = decMatch ? decMatch[1].toUpperCase() : "EVALUATED";
+  }
+
+  return {
+    iv: argonIv,
+    epv: argonEpv,
+    mos: argonMos || "N/A",
+    verdict: argonVerdict || "EVALUATED",
+    source: usedStructured ? "structured_json" : "regex_fallback",
+  };
+}
+
+export function computeDivergenceMetrics(
+  pythonVal: PythonValuationResult | null | undefined,
+  stream2Iv: number | null
+): { spreadPct: number | null; spreadLabel: string; status: string } {
+  if (!pythonVal || !stream2Iv || stream2Iv <= 0 || pythonVal.dcf_expected <= 0) {
+    return { spreadPct: null, spreadLabel: "N/A", status: "N/A" };
+  }
+  const diff = Math.abs(stream2Iv - pythonVal.dcf_expected);
+  const spread = (diff / stream2Iv) * 100.0;
+  const spreadLabel = `${spread.toFixed(1)}%`;
+  if (spread <= 15.0) {
+    return {
+      spreadPct: spread,
+      spreadLabel,
+      status: `🟢 CONVERGENT (${spreadLabel} spread — High cross-model consensus)`,
+    };
+  }
+  if (spread <= 25.0) {
+    return {
+      spreadPct: spread,
+      spreadLabel,
+      status: `🟡 MODERATE SPREAD (${spreadLabel} spread — Review qualitative growth vs. mechanical trailing run rate)`,
+    };
+  }
+  return {
+    spreadPct: spread,
+    spreadLabel,
+    status: `🔶 HIGH DIVERGENCE (${spreadLabel} spread — Qualitative footnote/transcript reality diverges from historical trailing financials)`,
+  };
+}
+
+/**
+ * Synthesizes the Double-Blind Valuation block by juxtaposing
+ * Stream 1 (Python Mechanical Math) against Stream 2 (Gemini Qualitative Underwriting).
+ * Appended strictly post-execution in server.ts so neither stream anchors or biases the other.
+ */
+export function synthesizeDoubleBlindSection(
+  pythonVal: PythonValuationResult | null | undefined,
+  argonDossierMd: string,
+  sessionMode: SessionMode = "full",
+  config?: SessionConfig | null
+): string {
+  if (!pythonVal) {
+    return "";
+  }
+
+  const stream2 = extractStream2Metrics(argonDossierMd);
+  const argonIv = stream2.iv;
+  const argonEpv = stream2.epv;
+  const argonVerdict = stream2.verdict;
+  const { status: divergenceStatus } = computeDivergenceMetrics(pythonVal, argonIv);
 
   const rawModel = (config?.model || "").replace(/^models\//, "");
   const modelLabel = rawModel

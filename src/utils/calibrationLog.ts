@@ -23,6 +23,12 @@ export interface CalibrationLogEntry {
   decision: string;
   lynch_profile: string;
   holds_position: string;
+  stream1_iv?: string;
+  stream1_epv?: string;
+  stream1_bolsa_mult?: string;
+  stream1_g_bolsa_pct?: string;
+  divergence_pct?: string;
+  screener_lenses?: string;
 }
 
 export const CALIBRATION_LOG_HEADERS: ReadonlyArray<keyof CalibrationLogEntry> = [
@@ -39,7 +45,15 @@ export const CALIBRATION_LOG_HEADERS: ReadonlyArray<keyof CalibrationLogEntry> =
   "decision",
   "lynch_profile",
   "holds_position",
+  "stream1_iv",
+  "stream1_epv",
+  "stream1_bolsa_mult",
+  "stream1_g_bolsa_pct",
+  "divergence_pct",
+  "screener_lenses",
 ];
+
+const BASE_CALIBRATION_COLUMN_COUNT = 13;
 
 const METRICS_COMMENT_REGEX = /<!--\s*TERMINAL_METRICS_JSON:\s*(\{[\s\S]*?\})\s*-->/i;
 const VALID_DECISIONS = new Set(["INVEST", "PASS", "ESCALATE", "HOLD", "ACCUMULATE", "LIQUIDATE"]);
@@ -185,12 +199,14 @@ export function appendCalibrationLogEntry(
   if (fs.existsSync(logPath)) {
     const raw = fs.readFileSync(logPath, "utf8");
     const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
+    const fileHeaders = lines.length > 0 ? parseCsvLine(lines[0]).map(h => h.trim()) : [];
     for (let i = 1; i < lines.length; i++) {
       const cells = parseCsvLine(lines[i]);
-      if (cells.length >= CALIBRATION_LOG_HEADERS.length) {
+      if (cells.length >= BASE_CALIBRATION_COLUMN_COUNT) {
         const obj: any = {};
         CALIBRATION_LOG_HEADERS.forEach((h, idx) => {
-          obj[h] = cells[idx] ?? "";
+          const fileIdx = fileHeaders.indexOf(h);
+          obj[h] = (fileIdx >= 0 ? cells[fileIdx] : cells[idx]) ?? "";
         });
         existingRows.push(obj as CalibrationLogEntry);
       }
@@ -227,13 +243,15 @@ export function readCalibrationLog(logPath: string = getDefaultCalibrationLogPat
   }
   const csv = fs.readFileSync(logPath, "utf8");
   const lines = csv.split(/\r?\n/).filter(l => l.trim().length > 0);
+  const fileHeaders = lines.length > 0 ? parseCsvLine(lines[0]).map(h => h.trim()) : [];
   const entries: CalibrationLogEntry[] = [];
   for (let i = 1; i < lines.length; i++) {
     const cells = parseCsvLine(lines[i]);
-    if (cells.length >= CALIBRATION_LOG_HEADERS.length) {
+    if (cells.length >= BASE_CALIBRATION_COLUMN_COUNT) {
       const obj: any = {};
       CALIBRATION_LOG_HEADERS.forEach((h, idx) => {
-        obj[h] = cells[idx] ?? "";
+        const fileIdx = fileHeaders.indexOf(h);
+        obj[h] = (fileIdx >= 0 ? cells[fileIdx] : cells[idx]) ?? "";
       });
       entries.push(obj as CalibrationLogEntry);
     }
