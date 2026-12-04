@@ -21,6 +21,7 @@ Zero external dependencies: 100% pure Python 3 standard library.
 
 import sys
 import os
+import re
 import csv
 import json
 import argparse
@@ -89,6 +90,7 @@ class ValuationEngineV8:
         series_map: Dict[str, List[float]] = {}
         in_segment_section = False
         detected_currency = "USD"
+        explicit_currency_found = False
 
         for row in raw_rows[header_idx + 1:]:
             if not row or not row[0].strip():
@@ -99,9 +101,11 @@ class ValuationEngineV8:
             if key_lower in ("reportedcurrency", "reported_currency", "currency"):
                 for cell in row[1:]:
                     cur_code = cell.strip().upper()
-                    if cur_code and cur_code != "USD" and len(cur_code) == 3 and cur_code.isalpha():
-                        detected_currency = cur_code
-                        break
+                    if cur_code and len(cur_code) == 3 and cur_code.isalpha():
+                        explicit_currency_found = True
+                        if cur_code != "USD":
+                            detected_currency = cur_code
+                            break
                 continue
 
             if ":" in key:
@@ -135,13 +139,17 @@ class ValuationEngineV8:
                 continue
             series_map[norm_key] = vals
 
-        # Fallback currency marker scan in top rows if no explicit reportedCurrency row found
-        if detected_currency == "USD":
-            full_text = " ".join(" ".join(r) for r in raw_rows[:20])
-            for curr in ("MXN", "BRL", "EUR", "GBP", "DKK", "TWD", "JPY", "CAD", "CHF", "HKD", "INR", "SEK"):
-                if curr in full_text:
-                    detected_currency = curr
-                    break
+        # Fallback currency marker scan ONLY when no explicit reportedCurrency row existed;
+        # enforce strict word boundaries and skip symbol/ticker rows so 4-letter US symbols never match 3-letter currency substrings.
+        if not explicit_currency_found and detected_currency == "USD":
+            scan_rows = [
+                r for r in raw_rows[:20]
+                if r and r[0].strip().lower() not in ("symbol:", "symbol", "ticker:", "ticker")
+            ]
+            full_text = " ".join(" ".join(r) for r in scan_rows)
+            m = re.search(r"\b(MXN|BRL|EUR|GBP|DKK|TWD|JPY|CAD|CHF|HKD|INR|SEK)\b", full_text)
+            if m:
+                detected_currency = m.group(1)
 
         return {
             'periods': periods,

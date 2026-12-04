@@ -361,6 +361,41 @@ function getGeminiClient(customApiKey?: string): GoogleGenAI {
   });
 }
 
+async function enrichConfigFromFmpProfile(cfg: SessionState["config"], fmpKey: string): Promise<void> {
+  if (!cfg || !fmpKey) return;
+  if (cfg.country && cfg.isAdr !== undefined && cfg.marketCapUsd && cfg.sector && cfg.industry) {
+    return;
+  }
+  const sym = cfg.ticker.toUpperCase();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`https://financialmodelingprep.com/stable/profile?symbol=${sym}&apikey=${fmpKey}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) return;
+    const pData = await res.json();
+    if (Array.isArray(pData) && pData[0] && cfg.ticker.toUpperCase() === sym) {
+      if (cfg.isAdr === undefined) cfg.isAdr = Boolean(pData[0].isAdr);
+      if (!cfg.country) cfg.country = pData[0].country || 'US';
+      if ((!cfg.sector || cfg.sector.toLowerCase() === 'unknown') && pData[0].sector) {
+        cfg.sector = String(pData[0].sector);
+      }
+      if ((!cfg.industry || cfg.industry.toLowerCase() === 'unknown') && pData[0].industry) {
+        cfg.industry = String(pData[0].industry);
+      }
+      const rawMcap = Number(pData[0].marketCap || pData[0].mktCap || 0);
+      if (!cfg.marketCapUsd && Number.isFinite(rawMcap) && rawMcap > 0) {
+        cfg.marketCapUsd = rawMcap > 1000000 ? rawMcap / 1e6 : rawMcap;
+      }
+    }
+  } catch {
+    // Non-fatal: valuation engine still falls back cleanly to CSV header metadata
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function triggerOutOrBandPythonValuation(csvPath: string): Promise<void> {
   if (!state.config) return;
   try {
@@ -2055,7 +2090,7 @@ function enforceCleanTickerEnvironment(newTicker?: string, period?: string, clea
 }
 
 // initialize terminal session
-app.post("/api/session/init", (req: Request, res: Response) => {
+app.post("/api/session/init", async (req: Request, res: Response) => {
   const { 
     ticker, period, price, model, executionMode, portfolio, notes, 
     enableCrosscheck, crosscheckModel, clearFiles,
@@ -2135,24 +2170,8 @@ app.post("/api/session/init", (req: Request, res: Response) => {
   };
 
   const fmpKey = (typeof fmpApiKey === 'string' ? fmpApiKey.trim() : '') || process.env.FMP_API_KEY || '';
-  if (fmpKey && (!state.config.country || state.config.isAdr === undefined || !state.config.marketCapUsd || !state.config.industry)) {
-    try {
-      fetch(`https://financialmodelingprep.com/stable/profile?symbol=${newTicker}&apikey=${fmpKey}`)
-        .then(res => res.ok ? res.json() : null)
-        .then(pData => {
-          if (Array.isArray(pData) && pData[0] && state.config && state.config.ticker === newTicker) {
-            if (state.config.isAdr === undefined) state.config.isAdr = Boolean(pData[0].isAdr);
-            if (!state.config.country) state.config.country = pData[0].country || 'US';
-            if (!state.config.sector && pData[0].sector) state.config.sector = String(pData[0].sector);
-            if (!state.config.industry && pData[0].industry) state.config.industry = String(pData[0].industry);
-            const rawMcap = Number(pData[0].marketCap || pData[0].mktCap || 0);
-            if (!state.config.marketCapUsd && Number.isFinite(rawMcap) && rawMcap > 0) {
-              state.config.marketCapUsd = rawMcap > 1000000 ? rawMcap / 1e6 : rawMcap;
-            }
-          }
-        })
-        .catch(() => {});
-    } catch {}
+  if (fmpKey) {
+    await enrichConfigFromFmpProfile(state.config, fmpKey);
   }
 
   // Reset analysis steps according to session mode
@@ -2272,6 +2291,31 @@ app.post("/api/upload", async (req: Request, res: Response) => {
 
   if (!name || !data || !mimeType) {
     return res.status(400).json({ error: "Filename, base64 payload data, and mimeType are requested." });
+  }
+
+  // Gate 14 Anti-Anchoring Firewall: intercept Screener handoff manifests out-of-band (never upload to Gemini or state.files)
+  if (isScreenerManifestFilename(name)) {
+    try {
+      const buf = Buffer.from(data, "base64");
+      const safeManifestName = path.basename(name);
+      if (fs.existsSync(STAGING_DIR)) {
+        await fs.promises.writeFile(path.join(STAGING_DIR, safeManifestName), buf).catch(() => {});
+      }
+      if (state.config?.ticker) {
+        const loaded = loadScreenerManifestOutOfBand(state.config.ticker, [STAGING_DIR, path.join(process.cwd(), "staging")]);
+        if (loaded) {
+          state.config.screenerOrigin = loaded.screenerOrigin;
+          if (!state.config.marketCapUsd && loaded.marketCapUsdM) state.config.marketCapUsd = loaded.marketCapUsdM;
+          if (!state.config.sector && loaded.sector) state.config.sector = loaded.sector;
+          if (!state.config.industry && loaded.industry) state.config.industry = loaded.industry;
+          if (state.config.isAdr === undefined && typeof loaded.isAdr === "boolean") state.config.isAdr = loaded.isAdr;
+        }
+      }
+      console.log(`[Gate 14 Firewall] Routed Screener manifest "${safeManifestName}" strictly out-of-band (excluded from Gemini Files API & LLM context).`);
+      return res.json({ success: true, outOfBandManifest: true, fileName: safeManifestName, state });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed saving out-of-band screener manifest." });
+    }
   }
 
   try {
@@ -2814,6 +2858,11 @@ async function executeBatchCompany(
 
   await resetBatchSessionState();
 
+  const outOfBandManifest = loadScreenerManifestOutOfBand(item.ticker, [
+    STAGING_DIR,
+    path.join(process.cwd(), "staging"),
+  ]);
+
   state.config = {
     ticker: item.ticker,
     period: item.period,
@@ -2822,20 +2871,36 @@ async function executeBatchCompany(
     serviceTier: preferredServiceTier,
     pipelineMode: "single",
     executionMode: ExecutionMode.FullAuto,
+    sessionMode: "full",
     portfolio: item.portfolio || { holdsPosition: false },
     notes: "",
     enableCrosscheck: true,
     crosscheckModel: preferredCrosscheckModel,
     lastEarningsDate: item.lastEarningsDate || null,
-    nextEarningsDate: item.nextEarningsDate || null,
-    daysToNextEarnings: typeof item.daysToNextEarnings === 'number' ? item.daysToNextEarnings : null
+    nextEarningsDate: item.nextEarningsDate || outOfBandManifest?.nextEarningsDate || null,
+    daysToNextEarnings: typeof item.daysToNextEarnings === 'number'
+      ? item.daysToNextEarnings
+      : (typeof outOfBandManifest?.daysToNextEarnings === 'number' ? outOfBandManifest.daysToNextEarnings : null),
+    isAdr: outOfBandManifest?.isAdr,
+    marketCapUsd: outOfBandManifest?.marketCapUsdM ?? null,
+    sector: outOfBandManifest?.sector ?? null,
+    industry: outOfBandManifest?.industry ?? null,
+    screenerOrigin: outOfBandManifest?.screenerOrigin ?? null
   };
+  await enrichConfigFromFmpProfile(state.config, process.env.FMP_API_KEY || "");
   state.steps = generateSessionSteps(true);
 
   console.log(`[Batch Engine] Staging ${docs.length} source documents for ${item.ticker}...`);
   for (const fp of docs) {
+    if (isScreenerManifestFilename(path.basename(fp))) continue;
     await stageFileToSession(fp);
   }
+
+  // Launch out-of-band Python Stream 1 valuation asynchronously while LLM runs (Gate 14 clean)
+  const batchCsvFile = state.files.find(f => f.name.toLowerCase().endsWith('.csv') || f.auditCategory === 'Financials TTM');
+  const batchPythonPromise = batchCsvFile
+    ? triggerOutOrBandPythonValuation(path.join(DOWNLOADS_DIR, batchCsvFile.id))
+    : Promise.resolve();
 
   const auditRes = runAudit(state.files, item.ticker, item.period);
   state.auditPassed = auditRes.passed;
@@ -2890,6 +2955,15 @@ async function executeBatchCompany(
     const radarSummary = formatRadarSummary(batchRadar.markdownSummary);
     body += `${radarSummary}\n\n---\n\n`;
     batchRadarInjected = true;
+  }
+
+  // Ensure out-of-band Python Stream 1 completed and append Part 13 Double-Blind synthesis
+  await batchPythonPromise.catch(() => {});
+  if (state.pythonValuation && !body.includes("Quantitative Double-Blind")) {
+    const doubleBlindMd = synthesizeDoubleBlindSection(state.pythonValuation, body, "full", state.config);
+    if (doubleBlindMd) {
+      body += `\n\n${doubleBlindMd}\n\n`;
+    }
   }
 
   const frontmatter = extractFrontmatter(body, item.ticker, item.period, item.price, modelName);
@@ -5749,6 +5823,12 @@ export async function executeFmpIngest(
   }
 
   const log = await saveAndUploadFile(fileName, csvContent, "text/csv", reqHeaderKey);
+
+  // Refresh out-of-band Python Stream 1 valuation when an active session matches this ticker
+  if (state.config && state.config.ticker.toUpperCase() === symbol.toUpperCase()) {
+    delete state.pythonValuation;
+    triggerOutOrBandPythonValuation(path.join(DOWNLOADS_DIR, log.id));
+  }
 
   return {
     success: true,

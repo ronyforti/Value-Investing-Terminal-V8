@@ -25,7 +25,7 @@ export async function runPythonValuation(
   }
 
   const pythonCmd = process.platform === "win32" ? "python" : "python3";
-  const numPrice = parseFloat(String(config.price || "0").replace(/,/g, "")) || 1.0;
+  const numPrice = parseFloat(String(config.price || "0").replace(/[$,\s]/g, "")) || 1.0;
 
   const args = [
     scriptPath,
@@ -38,10 +38,10 @@ export async function runPythonValuation(
   if (config.marketCapUsd && config.marketCapUsd > 0) {
     args.push("--mcap", String(config.marketCapUsd));
   }
-  if (config.sector) {
+  if (config.sector && config.sector.toLowerCase() !== "unknown") {
     args.push("--sector", config.sector);
   }
-  if (config.industry) {
+  if (config.industry && config.industry.toLowerCase() !== "unknown") {
     args.push("--industry", config.industry);
   }
   if (config.isAdr) {

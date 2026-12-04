@@ -115,7 +115,7 @@ export function locateDocumentsForTicker(ticker: string, targetPeriod?: string):
   for (const fp of allStagingFiles) {
     const fn = path.basename(fp).toLowerCase();
     if (fn.includes(sym.toLowerCase())) {
-      if (fn.endsWith(".zip") || fn.endsWith(".csv")) continue;
+      if (fn.endsWith(".zip") || fn.endsWith(".csv") || fn.endsWith(".json")) continue;
 
       const fnExtract = extractFromFileName(path.basename(fp));
       const isPeriodMatch = Boolean(

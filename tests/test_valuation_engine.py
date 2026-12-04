@@ -500,6 +500,27 @@ class TestValuationEngineV8(unittest.TestCase):
         self.assertFalse(okr_map['KR-3']['passed'])
         self.assertNotIn("Share-Cannibal", okr_map['KR-3']['value'])
 
+    def test_us_ticker_with_currency_substring_stays_usd(self):
+        """Verifies US tickers containing currency substrings (e.g. ACAD/CAD, NEUR/EUR) are never misclassified."""
+        csv_with_explicit_usd = os.path.join(self.temp_dir.name, "ACAD_explicit.csv")
+        with open(csv_with_explicit_usd, "w", encoding="utf-8") as f:
+            f.write("Symbol:,ACAD\n")
+            f.write("Industry:,Biotechnology\n")
+            f.write("Fiscal Quarter,Q3 2026,Q3 2025,Q3 2024\n")
+            f.write("reportedCurrency,USD,USD,USD\n")
+            f.write("revenue,1000,900,800\n")
+        p1 = ValuationEngineV8.parse_csv(csv_with_explicit_usd)
+        self.assertEqual(p1['currency'], "USD")
+
+        csv_without_currency_row = os.path.join(self.temp_dir.name, "NEUR_implicit.csv")
+        with open(csv_without_currency_row, "w", encoding="utf-8") as f:
+            f.write("Symbol:,NEUR\n")
+            f.write("Industry:,CADENCE SOFTWARE\n")
+            f.write("Fiscal Quarter,Q3 2026,Q3 2025,Q3 2024\n")
+            f.write("revenue,1000,900,800\n")
+        p2 = ValuationEngineV8.parse_csv(csv_without_currency_row)
+        self.assertEqual(p2['currency'], "USD")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -865,12 +865,29 @@ try {
   kernelSyncPassed = false;
 }
 
+// 18e. Batch Parity & End-to-End Gate-14 Manifest Firewall (Upload + Batch Staging + Part 13 Synthesis)
+const uploadIdx = serverCode.indexOf('app.post("/api/upload"');
+const uploadSlice = uploadIdx >= 0 ? serverCode.slice(uploadIdx, uploadIdx + 1200) : "";
+const uploadManifestGuarded = uploadSlice.includes("isScreenerManifestFilename");
+
+const batchIdx = serverCode.indexOf("async function executeBatchCompany");
+const batchSlice = batchIdx >= 0 ? serverCode.slice(batchIdx, batchIdx + 5500) : "";
+const batchParityValid =
+  batchSlice.includes("loadScreenerManifestOutOfBand") &&
+  batchSlice.includes("enrichConfigFromFmpProfile") &&
+  batchSlice.includes("triggerOutOrBandPythonValuation") &&
+  batchSlice.includes("synthesizeDoubleBlindSection");
+
+const batchMgrCode = fs.readFileSync(path.join(process.cwd(), "src", "batchManager.ts"), "utf8");
+const batchStagingExcludesJson = batchMgrCode.includes('fn.endsWith(".json")');
+
 console.log(`ValuationBridge Structured-First Priority (TERMINAL_METRICS_JSON > Regex): ${structuredBridgeValid ? "PASS" : "FAIL"}`);
 console.log(`Calibration Log Legacy 13-Column CSV Backward Compatibility: ${legacyCsvCompatValid ? "PASS" : "FAIL"}`);
 console.log(`Retired Unused Legacy Scripts Permanently Removed: ${deadScriptsRemoved ? "PASS" : "FAIL"}`);
 console.log(`Shared Valuation Kernel SHA-256 Parity & Hygiene (check_kernel_sync.py): ${kernelSyncPassed ? "PASS" : "FAIL"}`);
+console.log(`End-to-End Batch Parity & Upload/Staging Gate-14 Manifest Firewall: ${(uploadManifestGuarded && batchParityValid && batchStagingExcludesJson) ? "PASS" : "FAIL"}`);
 
-if (!structuredBridgeValid || !legacyCsvCompatValid || !deadScriptsRemoved || !kernelSyncPassed) {
+if (!structuredBridgeValid || !legacyCsvCompatValid || !deadScriptsRemoved || !kernelSyncPassed || !uploadManifestGuarded || !batchParityValid || !batchStagingExcludesJson) {
   console.error("FAIL: Gate 18 verification failed!");
   process.exit(1);
 }

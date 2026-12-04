@@ -122,7 +122,7 @@ def audit_calibration_entries(
         model = e.get("model") or "unknown"
         lynch = e.get("lynch_profile") or "Unspecified"
         lenses_raw = (e.get("screener_lenses") or "").strip()
-        lenses = [x.strip() for x in lenses_raw.replace(",", "+").split("+") if x.strip()] if lenses_raw else ["MANUAL"]
+        lenses = [x.strip() for x in lenses_raw.replace("|", "+").replace(",", "+").split("+") if x.strip()] if lenses_raw else ["MANUAL"]
 
         tape_p = _parse_money(e.get("tape_price"))
         s2_iv = _parse_money(e.get("intrinsic_value"))
